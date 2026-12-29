@@ -66,29 +66,34 @@ import com.bdixstream.app.data.local.MediaItemEntity
 import com.bdixstream.app.data.model.LibraryFilter
 import com.bdixstream.app.data.model.MediaType
 import com.bdixstream.app.data.model.SortOption
+import com.bdixstream.app.ui.components.BdixTopBar
 import com.bdixstream.app.ui.components.MediaPosterCard
 import com.bdixstream.app.ui.theme.BdixColors
+import com.bdixstream.app.ui.viewmodel.ActiveServerBanner
 
+/**
+ * Reusable high-performance catalog screen backing:
+ * - Movies tab (`fixedMediaType = MediaType.MOVIE`, `showSearchBar = false`)
+ * - TV Series tab (`fixedMediaType = MediaType.TV_SERIES`, `showSearchBar = false`)
+ * - Centered Search tab (`fixedMediaType = null`, `showSearchBar = true`)
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrowseScreen(
+fun CatalogGridScreen(
+    screenTitle: String,
+    fixedMediaType: MediaType?,
+    showSearchBar: Boolean,
     items: List<MediaItemEntity>,
     servers: List<BdixServerEntity>,
     filter: LibraryFilter,
     availableLanguages: List<String>,
     availableGenres: List<String>,
     availableYears: List<Int>,
-    onMediaTypeChange: (MediaType?) -> Unit,
-    onQueryChange: (String) -> Unit,
-    onSortChange: (SortOption) -> Unit,
-    onToggleLanguage: (String) -> Unit,
-    onToggleGenre: (String) -> Unit,
-    onSelectYear: (Int?) -> Unit,
-    onSelectYearRange: (Int?, Int?) -> Unit,
-    onSelectMinImdb: (Double?) -> Unit,
-    onSelectServer: (String?) -> Unit,
-    onToggleFavoritesOnly: (Boolean) -> Unit,
-    onResetFilters: () -> Unit,
+    serverBanner: ActiveServerBanner,
+    isCastConnected: Boolean,
+    onCastClick: () -> Unit,
+    onServerPillClick: () -> Unit,
+    onUpdateFilter: ((LibraryFilter) -> LibraryFilter) -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
@@ -99,62 +104,70 @@ fun BrowseScreen(
             .fillMaxSize()
             .background(BdixColors.Background)
     ) {
-        // Search Input
-        OutlinedTextField(
-            value = filter.query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Search movies, series, language, genre, year...", color = BdixColors.TextMuted, fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BdixColors.TextSecondary) },
-            trailingIcon = {
-                if (filter.query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear", tint = BdixColors.TextSecondary)
-                    }
-                }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = BdixColors.Surface,
-                unfocusedContainerColor = BdixColors.Surface,
-                focusedBorderColor = BdixColors.Crimson,
-                unfocusedBorderColor = BdixColors.SurfaceBorder,
-                focusedTextColor = BdixColors.TextPrimary,
-                unfocusedTextColor = BdixColors.TextPrimary
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+        BdixTopBar(
+            title = screenTitle,
+            serverPillText = serverBanner.statusText,
+            isServerOnline = serverBanner.onlineCount > 0,
+            isCastConnected = isCastConnected,
+            onServerPillClick = onServerPillClick,
+            onCastClick = onCastClick
         )
 
-        // Media Type Segmented Bar: All | Movies | TV Series
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        ) {
-            TypeSegmentChip(
-                label = "All",
-                selected = filter.mediaType == null,
-                onClick = { onMediaTypeChange(null) },
-                modifier = Modifier.weight(1f)
+        if (showSearchBar) {
+            OutlinedTextField(
+                value = filter.query,
+                onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
+                placeholder = { Text("Search movies, series, language, genre, year...", color = BdixColors.TextMuted, fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BdixColors.TextSecondary) },
+                trailingIcon = {
+                    if (filter.query.isNotEmpty()) {
+                        IconButton(onClick = { onUpdateFilter { it.copy(query = "") } }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = BdixColors.TextSecondary)
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = BdixColors.Surface,
+                    unfocusedContainerColor = BdixColors.Surface,
+                    focusedBorderColor = BdixColors.Crimson,
+                    unfocusedBorderColor = BdixColors.SurfaceBorder,
+                    focusedTextColor = BdixColors.TextPrimary,
+                    unfocusedTextColor = BdixColors.TextPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             )
-            TypeSegmentChip(
-                label = "Movies",
-                selected = filter.mediaType == MediaType.MOVIE,
-                onClick = { onMediaTypeChange(MediaType.MOVIE) },
-                modifier = Modifier.weight(1f)
-            )
-            TypeSegmentChip(
-                label = "TV Series",
-                selected = filter.mediaType == MediaType.TV_SERIES,
-                onClick = { onMediaTypeChange(MediaType.TV_SERIES) },
-                modifier = Modifier.weight(1f)
-            )
-        }
 
-        Spacer(Modifier.height(10.dp))
+            // Type segmented toggle only in unified Search tab
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                TypeSegmentChip(
+                    label = "All",
+                    selected = filter.mediaType == null,
+                    onClick = { onUpdateFilter { it.copy(mediaType = null) } },
+                    modifier = Modifier.weight(1f)
+                )
+                TypeSegmentChip(
+                    label = "Movies",
+                    selected = filter.mediaType == MediaType.MOVIE,
+                    onClick = { onUpdateFilter { it.copy(mediaType = MediaType.MOVIE) } },
+                    modifier = Modifier.weight(1f)
+                )
+                TypeSegmentChip(
+                    label = "TV Series",
+                    selected = filter.mediaType == MediaType.TV_SERIES,
+                    onClick = { onUpdateFilter { it.copy(mediaType = MediaType.TV_SERIES) } },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
 
         // Sort & Filter Action Strip
         Row(
@@ -162,9 +175,8 @@ fun BrowseScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp)
         ) {
-            // Sort Selector Dropdown
             Box {
                 Surface(
                     color = BdixColors.SurfaceElevated,
@@ -204,7 +216,7 @@ fun BrowseScreen(
                                 )
                             },
                             onClick = {
-                                onSortChange(option)
+                                onUpdateFilter { it.copy(sortBy = option) }
                                 sortMenuExpanded = false
                             }
                         )
@@ -212,7 +224,6 @@ fun BrowseScreen(
                 }
             }
 
-            // Filter Sheet Trigger with Active Count Badge
             Surface(
                 color = if (filter.activeFilterCount > 0) BdixColors.Crimson.copy(alpha = 0.2f) else BdixColors.SurfaceElevated,
                 shape = RoundedCornerShape(10.dp),
@@ -253,18 +264,22 @@ fun BrowseScreen(
             )
         }
 
-        // Quick Language & Active Filter Chips Rail
+        // Quick Language & Active Filters Strip
         if (availableLanguages.isNotEmpty() || filter.activeFilterCount > 0) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (filter.activeFilterCount > 0) {
-                    item {
+                    item(key = "clear_all") {
                         FilterChip(
                             selected = true,
-                            onClick = onResetFilters,
-                            label = { Text("Clear All", fontSize = 11.sp) },
+                            onClick = {
+                                onUpdateFilter { cur ->
+                                    LibraryFilter(mediaType = fixedMediaType ?: cur.mediaType, sortBy = cur.sortBy, query = cur.query)
+                                }
+                            },
+                            label = { Text("Reset", fontSize = 11.sp) },
                             trailingIcon = { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = BdixColors.Crimson,
@@ -275,10 +290,10 @@ fun BrowseScreen(
                     }
                 }
                 if (filter.minImdbRating != null) {
-                    item {
+                    item(key = "active_imdb") {
                         FilterChip(
                             selected = true,
-                            onClick = { onSelectMinImdb(null) },
+                            onClick = { onUpdateFilter { it.copy(minImdbRating = null) } },
                             label = { Text("IMDb ${filter.minImdbRating}+", fontSize = 11.sp) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = BdixColors.ImdbGold.copy(alpha = 0.25f),
@@ -287,26 +302,16 @@ fun BrowseScreen(
                         )
                     }
                 }
-                if (filter.selectedYear != null || filter.minYear != null) {
-                    val label = filter.selectedYear?.toString()
-                        ?: "${filter.minYear ?: ""}–${filter.maxYear ?: "Now"}"
-                    item {
-                        FilterChip(
-                            selected = true,
-                            onClick = { onSelectYear(null) },
-                            label = { Text("Year: $label", fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BdixColors.SkyBlue.copy(alpha = 0.22f),
-                                selectedLabelColor = BdixColors.SkyBlue
-                            )
-                        )
-                    }
-                }
-                items(availableLanguages) { lang ->
+                items(availableLanguages, key = { "ql_$it" }) { lang ->
                     val selected = lang in filter.selectedLanguages
                     FilterChip(
                         selected = selected,
-                        onClick = { onToggleLanguage(lang) },
+                        onClick = {
+                            onUpdateFilter { cur ->
+                                val next = if (lang in cur.selectedLanguages) cur.selectedLanguages - lang else cur.selectedLanguages + lang
+                                cur.copy(selectedLanguages = next)
+                            }
+                        },
                         label = { Text(lang, fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = BdixColors.Surface,
@@ -319,7 +324,7 @@ fun BrowseScreen(
             }
         }
 
-        // Poster Grid
+        // Optimized Adaptive Poster Grid
         if (items.isEmpty()) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -328,38 +333,32 @@ fun BrowseScreen(
                     .padding(32.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "No matching titles found",
-                        color = BdixColors.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
+                    Text("No matching titles found", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Try adjusting your language, genre, release year, or IMDb rating filters.",
+                        "Try adjusting your language, genre, release year, or IMDb rating filters.",
                         color = BdixColors.TextSecondary,
                         fontSize = 13.sp
                     )
                     if (filter.activeFilterCount > 0 || filter.query.isNotEmpty()) {
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(12.dp))
                         TextButton(onClick = {
-                            onQueryChange("")
-                            onResetFilters()
+                            onUpdateFilter { LibraryFilter(mediaType = fixedMediaType, sortBy = it.sortBy) }
                         }) {
-                            Text("Reset All Filters", color = BdixColors.CrimsonSoft)
+                            Text("Reset Filters", color = BdixColors.CrimsonSoft)
                         }
                     }
                 }
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 116.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                columns = GridCells.Adaptive(minSize = 114.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(items, key = { it.id }) { media ->
+                items(items, key = { it.id }, contentType = { "poster" }) { media ->
                     MediaPosterCard(
                         item = media,
                         onClick = { onOpenDetail(media) }
@@ -382,14 +381,10 @@ fun BrowseScreen(
                 availableLanguages = availableLanguages,
                 availableGenres = availableGenres,
                 availableYears = availableYears,
-                onToggleLanguage = onToggleLanguage,
-                onToggleGenre = onToggleGenre,
-                onSelectYear = onSelectYear,
-                onSelectYearRange = onSelectYearRange,
-                onSelectMinImdb = onSelectMinImdb,
-                onSelectServer = onSelectServer,
-                onToggleFavoritesOnly = onToggleFavoritesOnly,
-                onReset = onResetFilters,
+                onUpdateFilter = onUpdateFilter,
+                onReset = {
+                    onUpdateFilter { LibraryFilter(mediaType = fixedMediaType, sortBy = it.sortBy, query = it.query) }
+                },
                 onDone = { showFilterSheet = false }
             )
         }
@@ -408,17 +403,10 @@ private fun TypeSegmentChip(
         shape = RoundedCornerShape(10.dp),
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .border(
-                1.dp,
-                if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder,
-                RoundedCornerShape(10.dp)
-            )
+            .border(1.dp, if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(vertical = 9.dp)
-        ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
             Text(
                 text = label,
                 color = if (selected) Color.White else BdixColors.TextSecondary,
@@ -437,13 +425,7 @@ private fun FilterBottomSheetContent(
     availableLanguages: List<String>,
     availableGenres: List<String>,
     availableYears: List<Int>,
-    onToggleLanguage: (String) -> Unit,
-    onToggleGenre: (String) -> Unit,
-    onSelectYear: (Int?) -> Unit,
-    onSelectYearRange: (Int?, Int?) -> Unit,
-    onSelectMinImdb: (Double?) -> Unit,
-    onSelectServer: (String?) -> Unit,
-    onToggleFavoritesOnly: (Boolean) -> Unit,
+    onUpdateFilter: ((LibraryFilter) -> LibraryFilter) -> Unit,
     onReset: () -> Unit,
     onDone: () -> Unit
 ) {
@@ -459,27 +441,23 @@ private fun FilterBottomSheetContent(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Filter Catalog", color = BdixColors.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            TextButton(onClick = onReset) {
-                Text("Reset All", color = BdixColors.CrimsonSoft)
-            }
+            TextButton(onClick = onReset) { Text("Reset All", color = BdixColors.CrimsonSoft) }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // IMDb Rating Minimum
         Text("Minimum IMDb Rating", color = BdixColors.ImdbGold, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         Spacer(Modifier.height(6.dp))
         val ratingChoices = listOf<Double?>(null, 6.0, 7.0, 8.0, 8.5, 9.0)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ratingChoices.forEach { rating ->
-                val selected = filter.minImdbRating == rating
                 FilterChip(
-                    selected = selected,
-                    onClick = { onSelectMinImdb(rating) },
+                    selected = filter.minImdbRating == rating,
+                    onClick = { onUpdateFilter { it.copy(minImdbRating = rating) } },
                     leadingIcon = if (rating != null) {
                         { Icon(Icons.Default.Star, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(14.dp)) }
                     } else null,
-                    label = { Text(if (rating == null) "Any Rating" else "$rating+", fontSize = 12.sp) },
+                    label = { Text(if (rating == null) "Any" else "$rating+", fontSize = 12.sp) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = BdixColors.ImdbGold.copy(alpha = 0.22f),
                         selectedLabelColor = BdixColors.ImdbGold
@@ -488,9 +466,7 @@ private fun FilterBottomSheetContent(
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
-        // Language Filter
+        Spacer(Modifier.height(12.dp))
         Text("Language", color = BdixColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         Spacer(Modifier.height(6.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -498,19 +474,19 @@ private fun FilterBottomSheetContent(
                 val selected = lang in filter.selectedLanguages
                 FilterChip(
                     selected = selected,
-                    onClick = { onToggleLanguage(lang) },
+                    onClick = {
+                        onUpdateFilter { cur ->
+                            val next = if (lang in cur.selectedLanguages) cur.selectedLanguages - lang else cur.selectedLanguages + lang
+                            cur.copy(selectedLanguages = next)
+                        }
+                    },
                     label = { Text(lang, fontSize = 12.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = BdixColors.Crimson,
-                        selectedLabelColor = Color.White
-                    )
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BdixColors.Crimson, selectedLabelColor = Color.White)
                 )
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
-        // Genre Filter
+        Spacer(Modifier.height(12.dp))
         Text("Genre", color = BdixColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         Spacer(Modifier.height(6.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -518,46 +494,46 @@ private fun FilterBottomSheetContent(
                 val selected = genre in filter.selectedGenres
                 FilterChip(
                     selected = selected,
-                    onClick = { onToggleGenre(genre) },
+                    onClick = {
+                        onUpdateFilter { cur ->
+                            val next = if (genre in cur.selectedGenres) cur.selectedGenres - genre else cur.selectedGenres + genre
+                            cur.copy(selectedGenres = next)
+                        }
+                    },
                     label = { Text(genre, fontSize = 12.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = BdixColors.Crimson,
-                        selectedLabelColor = Color.White
-                    )
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BdixColors.Crimson, selectedLabelColor = Color.White)
                 )
             }
         }
 
-        Spacer(Modifier.height(14.dp))
-
-        // Release Year & Decade Filter
+        Spacer(Modifier.height(12.dp))
         Text("Release Year", color = BdixColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         Spacer(Modifier.height(6.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = filter.selectedYear == null && filter.minYear == null && filter.maxYear == null,
-                onClick = { onSelectYear(null) },
+                onClick = { onUpdateFilter { it.copy(selectedYear = null, minYear = null, maxYear = null) } },
                 label = { Text("All Years", fontSize = 12.sp) }
             )
             FilterChip(
                 selected = filter.minYear == 2020 && filter.maxYear == 2026,
-                onClick = { onSelectYearRange(2020, 2026) },
+                onClick = { onUpdateFilter { it.copy(selectedYear = null, minYear = 2020, maxYear = 2026) } },
                 label = { Text("2020–2026", fontSize = 12.sp) }
             )
             FilterChip(
                 selected = filter.minYear == 2010 && filter.maxYear == 2019,
-                onClick = { onSelectYearRange(2010, 2019) },
+                onClick = { onUpdateFilter { it.copy(selectedYear = null, minYear = 2010, maxYear = 2019) } },
                 label = { Text("2010s", fontSize = 12.sp) }
             )
             FilterChip(
                 selected = filter.minYear == 1950 && filter.maxYear == 2009,
-                onClick = { onSelectYearRange(1950, 2009) },
+                onClick = { onUpdateFilter { it.copy(selectedYear = null, minYear = 1950, maxYear = 2009) } },
                 label = { Text("Classic (<2010)", fontSize = 12.sp) }
             )
             availableYears.take(10).forEach { yr ->
                 FilterChip(
                     selected = filter.selectedYear == yr,
-                    onClick = { onSelectYear(if (filter.selectedYear == yr) null else yr) },
+                    onClick = { onUpdateFilter { it.copy(selectedYear = if (it.selectedYear == yr) null else yr, minYear = null, maxYear = null) } },
                     label = { Text(yr.toString(), fontSize = 12.sp) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = BdixColors.SkyBlue.copy(alpha = 0.25f),
@@ -567,43 +543,42 @@ private fun FilterBottomSheetContent(
             }
         }
 
-        // BDIX Server Filter
         val syncedServers = servers.filter { it.movieCount + it.seriesCount > 0 }
         if (syncedServers.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Text("BDIX Server Source", color = BdixColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Spacer(Modifier.height(6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = filter.serverId == null,
-                    onClick = { onSelectServer(null) },
+                    onClick = { onUpdateFilter { it.copy(serverId = null) } },
                     label = { Text("All Servers", fontSize = 12.sp) }
                 )
                 syncedServers.forEach { srv ->
                     FilterChip(
                         selected = filter.serverId == srv.id,
-                        onClick = { onSelectServer(if (filter.serverId == srv.id) null else srv.id) },
+                        onClick = { onUpdateFilter { it.copy(serverId = if (it.serverId == srv.id) null else srv.id) } },
                         label = { Text(srv.name, fontSize = 12.sp) }
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Favorites / Watchlist Only", color = BdixColors.TextPrimary, fontSize = 14.sp)
+            Text("Favorites Only", color = BdixColors.TextPrimary, fontSize = 14.sp)
             Switch(
                 checked = filter.favoritesOnly,
-                onCheckedChange = onToggleFavoritesOnly,
+                onCheckedChange = { fav -> onUpdateFilter { it.copy(favoritesOnly = fav) } },
                 colors = SwitchDefaults.colors(checkedTrackColor = BdixColors.Crimson)
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
         Button(
             onClick = onDone,
             colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
@@ -612,6 +587,6 @@ private fun FilterBottomSheetContent(
         ) {
             Text("Apply Filters", fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
     }
 }

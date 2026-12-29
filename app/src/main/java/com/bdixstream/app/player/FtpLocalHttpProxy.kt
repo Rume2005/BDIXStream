@@ -16,8 +16,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Lightweight localhost HTTP-to-FTP streaming bridge with HTTP Range (byte-seek) support.
- * Allows AndroidX Media3 ExoPlayer to stream and seek native ftp:// BDIX video URLs seamlessly.
+ * Low-RAM localhost HTTP-to-FTP streaming bridge with HTTP Range (byte-seek) support
+ * and NAT-safe passive mode (`isRemoteVerificationEnabled = false`) for Bangladesh BDIX FTP servers.
  */
 class FtpLocalHttpProxy {
 
@@ -35,11 +35,11 @@ class FtpLocalHttpProxy {
         if (running && current != null && !current.isClosed) {
             return current.localPort
         }
-        val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         serverSocket = socket
         running = true
         acceptExecutor = Executors.newSingleThreadExecutor()
-        workerExecutor = Executors.newCachedThreadPool()
+        workerExecutor = Executors.newFixedThreadPool(4)
 
         acceptExecutor?.submit {
             while (running && !socket.isClosed) {
@@ -54,11 +54,12 @@ class FtpLocalHttpProxy {
         return socket.localPort
     }
 
-    /**
-     * Registers an ftp:// URL and returns a playable local http://127.0.0.1:<port>/stream/<token> URL.
-     */
     fun registerFtpUrl(ftpUrl: String): String {
         val port = ensureStarted()
+        // Keep map bounded to avoid memory leaks across long sessions
+        if (tokenToFtpUrl.size > 32) {
+            tokenToFtpUrl.clear()
+        }
         val token = UUID.randomUUID().toString().replace("-", "")
         tokenToFtpUrl[token] = ftpUrl
         return "http://127.0.0.1:$port/stream/$token"
@@ -76,6 +77,7 @@ class FtpLocalHttpProxy {
 
     private fun handleClient(socket: Socket) {
         socket.use { client ->
+            client.soTimeout = 20_000
             val reader = BufferedReader(InputStreamReader(client.getInputStream()))
             val requestLine = reader.readLine() ?: return
             val parts = requestLine.split(" ")
@@ -128,6 +130,8 @@ class FtpLocalHttpProxy {
             ftp.connectTimeout = 8000
             ftp.defaultTimeout = 15000
             ftp.controlEncoding = "UTF-8"
+            // Critical for NAT'd Bangladesh BDIX FTP servers whose PASV response differs from public/ISP IP
+            ftp.isRemoteVerificationEnabled = false
             ftp.connect(host, port)
             if (!ftp.login(user, pass)) {
                 writeSimpleResponse(out, 401, "FTP Auth Failed")
@@ -136,11 +140,7 @@ class FtpLocalHttpProxy {
             ftp.enterLocalPassiveMode()
             ftp.setFileType(FTP.BINARY_FILE_TYPE)
 
-            val fileSize = runCatching {
-                ftp.getSize(remotePath)?.toLongOrNull()
-                    ?: ftp.mlistFile(remotePath)?.size
-                    ?: ftp.listFiles(remotePath).firstOrNull()?.size
-            }.getOrNull() ?: -1L
+            val fileSize = resolveFtpFileSize(ftp, remotePath)
 
             var startByte = 0L
             var endByte = if (fileSize > 0) fileSize - 1 else -1L
@@ -156,7 +156,7 @@ class FtpLocalHttpProxy {
                     if (reqEnd != null && reqEnd >= startByte) {
                         endByte = if (fileSize > 0) minOf(reqEnd, fileSize - 1) else reqEnd
                     }
-                    isPartial = true
+                    isPartial = fileSize > 0
                 }
             }
 
@@ -180,12 +180,12 @@ class FtpLocalHttpProxy {
 
             if (method.equals("HEAD", ignoreCase = true)) return
 
-            if (startByte > 0) {
+            if (startByte > 0 && isPartial) {
                 ftp.restartOffset = startByte
             }
             val input = ftp.retrieveFileStream(remotePath) ?: return
             input.use { stream ->
-                val buffer = ByteArray(64 * 1024)
+                val buffer = ByteArray(32 * 1024)
                 var remaining = if (isPartial && endByte >= startByte) endByte - startByte + 1 else Long.MAX_VALUE
                 while (remaining > 0) {
                     val toRead = minOf(buffer.size.toLong(), remaining).toInt()
@@ -198,10 +198,20 @@ class FtpLocalHttpProxy {
             }
             runCatching { ftp.completePendingCommand() }
         } catch (_: Exception) {
-            // Client disconnected or seek cancelled; normal during media scrubbing
+            // Client disconnected during seek/close
         } finally {
             runCatching { if (ftp.isConnected) ftp.disconnect() }
         }
+    }
+
+    private fun resolveFtpFileSize(ftp: FTPClient, remotePath: String): Long {
+        runCatching { ftp.getSize(remotePath)?.toLongOrNull() }.getOrNull()?.takeIf { it > 0 }?.let { return it }
+        runCatching { ftp.mlistFile(remotePath)?.size }.getOrNull()?.takeIf { it > 0 }?.let { return it }
+        val parentDir = remotePath.substringBeforeLast('/', "/")
+        val fileName = remotePath.substringAfterLast('/')
+        return runCatching {
+            ftp.listFiles(parentDir).firstOrNull { it.name == fileName }?.size
+        }.getOrNull()?.takeIf { it > 0 } ?: -1L
     }
 
     private fun writeSimpleResponse(out: OutputStream, status: Int, message: String) {

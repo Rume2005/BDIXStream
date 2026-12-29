@@ -17,6 +17,7 @@ import com.bdixstream.app.data.remote.BdixMediaCrawler
 import com.bdixstream.app.data.remote.BdixServerRegistry
 import com.bdixstream.app.data.remote.BdixServerScanner
 import com.bdixstream.app.data.remote.MetadataEnricher
+import com.bdixstream.app.data.remote.ResolvedStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -25,6 +26,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+
+data class AutoSyncSummary(
+    val onlineRealServersCount: Int,
+    val selectedServer: BdixServerEntity?,
+    val syncedTitleCount: Int
+)
 
 class BdixRepository(
     private val context: Context,
@@ -51,18 +58,104 @@ class BdixRepository(
     suspend fun getEpisodesForSeries(mediaId: String): List<EpisodeEntity> =
         episodeDao.getEpisodesForSeries(mediaId)
 
+    suspend fun resolvePlayableStream(rawUrl: String, subtitleUrl: String? = null): ResolvedStream =
+        crawler.resolvePlayableStream(rawUrl, subtitleUrl)
+
     suspend fun initializeIfNeeded() = withContext(Dispatchers.IO) {
-        serverDao.insertServersIgnore(BdixServerRegistry.defaultServers())
+        val defaults = BdixServerRegistry.defaultServers()
+        // Update known built-in DhakaFlix/CircleFTP URLs cleanly while preserving custom servers
+        val existingById = serverDao.getAllServers().associateBy { it.id }
+        for (def in defaults) {
+            val cur = existingById[def.id]
+            if (cur == null) {
+                serverDao.upsertServer(def)
+            } else if (!cur.isCustom && (cur.baseUrl != def.baseUrl || cur.protocol != def.protocol)) {
+                serverDao.upsertServer(cur.copy(baseUrl = def.baseUrl, protocol = def.protocol, name = def.name))
+            }
+        }
+        // Remove old obsolete circle_ftp_new entry if migrated to circle_ftp_api
+        if (existingById.containsKey("circle_ftp_new")) {
+            serverDao.deleteServer("circle_ftp_new")
+        }
+
+        // Seed demo catalog immediately only if library is completely empty so Home is never blank while auto-scan runs
         val settings = settingsStore.getSettings()
         if (settings.enableDemoServer) {
-            val demoItems = mediaDao.getMediaByServer(BdixServerRegistry.DEMO_SERVER_ID)
-            if (demoItems.isEmpty()) {
+            val allServers = serverDao.getAllServers()
+            val hasAnyMedia = allServers.any { it.movieCount + it.seriesCount > 0 }
+            if (!hasAnyMedia) {
                 val demoServer = serverDao.getServerById(BdixServerRegistry.DEMO_SERVER_ID)
                 if (demoServer != null) {
                     syncServer(demoServer)
                 }
             }
         }
+    }
+
+    /**
+     * Fully automatic startup pipeline:
+     * 1. Scans all enabled BDIX FTP/HTTP/h5ai/CircleFTP/Emby servers concurrently.
+     * 2. Auto-selects the lowest-latency connected real BDIX server.
+     * 3. Automatically syncs movies & TV series from the fastest connected server(s)
+     *    (syncs up to top 3 lowest-latency servers so both Movies and TV Series populate automatically).
+     * 4. Once real BDIX titles are synced, cleans out Demo Sandbox fallback titles so the user
+     *    only streams from their real connected BDIX server!
+     */
+    suspend fun autoScanSelectAndSync(
+        onServerChecked: (checked: Int, total: Int, server: BdixServerEntity) -> Unit = { _, _, _ -> },
+        onCrawlProgress: (CrawlProgress) -> Unit = {}
+    ): AutoSyncSummary = withContext(Dispatchers.IO) {
+        val scanned = scanAllServers(onServerChecked)
+        val onlineReal = scanned
+            .filter { !it.isDemo && it.status == ServerStatus.ONLINE }
+            .sortedBy { it.latencyMs ?: Long.MAX_VALUE }
+
+        if (onlineReal.isEmpty()) {
+            return@withContext AutoSyncSummary(
+                onlineRealServersCount = 0,
+                selectedServer = scanned.firstOrNull { it.isDemo && it.status == ServerStatus.ONLINE },
+                syncedTitleCount = 0
+            )
+        }
+
+        // Auto-select lowest-latency connected real BDIX server
+        val fastest = onlineReal.first()
+        settingsStore.updateSettings { it.copy(activeServerId = fastest.id) }
+
+        // Automatically sync up to top 3 lowest-latency connected servers (covers Movie + Series nodes like DhakaFlix S14 + S12 + CircleFTP)
+        val targets = onlineReal.take(3)
+        var totalSynced = 0
+        for (srv in targets) {
+            val count = runCatching { syncServer(srv, onCrawlProgress) }.getOrDefault(0)
+            totalSynced += count
+        }
+
+        // Hide Demo Sandbox fallback media once real BDIX media is synced
+        if (totalSynced > 0) {
+            episodeDao.deleteByServer(BdixServerRegistry.DEMO_SERVER_ID)
+            mediaDao.deleteByServer(BdixServerRegistry.DEMO_SERVER_ID)
+            serverDao.updateServerCounts(BdixServerRegistry.DEMO_SERVER_ID, 0, 0, 0L)
+        }
+
+        AutoSyncSummary(
+            onlineRealServersCount = onlineReal.size,
+            selectedServer = fastest,
+            syncedTitleCount = totalSynced
+        )
+    }
+
+    suspend fun selectActiveServerAndSync(
+        serverId: String,
+        onCrawlProgress: (CrawlProgress) -> Unit = {}
+    ): Int = withContext(Dispatchers.IO) {
+        val server = serverDao.getServerById(serverId) ?: return@withContext 0
+        settingsStore.updateSettings { it.copy(activeServerId = server.id, autoConnectLowestLatency = false) }
+        val probed = if (server.status != ServerStatus.ONLINE) {
+            probeSingleServer(server.id) ?: server
+        } else server
+        if (probed.status == ServerStatus.ONLINE) {
+            syncServer(probed, onCrawlProgress)
+        } else 0
     }
 
     suspend fun fetchNetworkDiagnostics(): NetworkDiagnostics =
@@ -75,13 +168,9 @@ class BdixRepository(
         val servers = serverDao.getAllServers().filter { it.isEnabled }
         if (servers.isEmpty()) return@withContext emptyList()
 
-        // Mark non-demo servers as PROBING
-        servers.filterNot { it.isDemo }.forEach {
-            serverDao.updateServer(it.copy(status = ServerStatus.PROBING, lastError = null))
-        }
-
-        val semaphore = Semaphore(8)
+        val semaphore = Semaphore(10)
         var completed = 0
+        var lastCallbackMs = 0L
         val lock = Any()
 
         val results = coroutineScope {
@@ -90,8 +179,17 @@ class BdixRepository(
                     semaphore.withPermit {
                         val probed = scanner.probeServer(server, settings.probeTimeoutMs)
                         serverDao.upsertServer(probed)
-                        val countNow = synchronized(lock) { ++completed }
-                        onServerChecked(countNow, servers.size, probed)
+                        val shouldNotify: Boolean
+                        val countNow: Int
+                        synchronized(lock) {
+                            countNow = ++completed
+                            val now = System.currentTimeMillis()
+                            shouldNotify = (now - lastCallbackMs >= 300L) || countNow == servers.size
+                            if (shouldNotify) lastCallbackMs = now
+                        }
+                        if (shouldNotify) {
+                            onServerChecked(countNow, servers.size, probed)
+                        }
                         probed
                     }
                 }
@@ -103,7 +201,6 @@ class BdixRepository(
     suspend fun probeSingleServer(serverId: String): BdixServerEntity? = withContext(Dispatchers.IO) {
         val server = serverDao.getServerById(serverId) ?: return@withContext null
         val settings = settingsStore.getSettings()
-        serverDao.updateServer(server.copy(status = ServerStatus.PROBING, lastError = null))
         val probed = scanner.probeServer(server, settings.probeTimeoutMs)
         serverDao.upsertServer(probed)
         probed
@@ -121,7 +218,6 @@ class BdixRepository(
             onProgress = onProgress
         )
 
-        // Preserve user favorites and playback progress if items already exist
         val existingById = mediaDao.getMediaByServer(server.id).associateBy { it.id }
         val mergedItems = crawlResult.items.map { item ->
             val old = existingById[item.id]
@@ -160,18 +256,8 @@ class BdixRepository(
         mergedItems.size
     }
 
-    suspend fun syncAllOnlineServers(onProgress: (CrawlProgress) -> Unit = {}): Int =
-        withContext(Dispatchers.IO) {
-            val online = serverDao.getOnlineServers()
-            var total = 0
-            for (server in online) {
-                total += runCatching { syncServer(server, onProgress) }.getOrDefault(0)
-            }
-            total
-        }
-
     suspend fun enrichUnenrichedMedia(
-        limit: Int = 50,
+        limit: Int = 40,
         onProgress: (EnrichProgress) -> Unit = {}
     ): Int = withContext(Dispatchers.IO) {
         val settings = settingsStore.getSettings()
@@ -216,6 +302,11 @@ class BdixRepository(
         val settings = settingsStore.getSettings()
         val probed = scanner.probeServer(entity, settings.probeTimeoutMs)
         serverDao.upsertServer(probed)
+        // Automatically sync if reachable!
+        if (probed.status == ServerStatus.ONLINE) {
+            settingsStore.updateSettings { it.copy(activeServerId = probed.id) }
+            runCatching { syncServer(probed) }
+        }
         probed
     }
 

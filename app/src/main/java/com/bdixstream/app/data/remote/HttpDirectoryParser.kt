@@ -23,8 +23,8 @@ data class DirectoryEntry(
 )
 
 /**
- * Parses Apache/Nginx/Caddy/lighttpd HTML autoindexes, h5ai JSON responses,
- * and generic BDIX PHP/HTML media portal listings.
+ * Parses Apache/Nginx/Caddy/lighttpd HTML autoindexes, h5ai JSON responses (including DhakaFlix shares),
+ * and generic BDIX PHP/HTML media portal listings with safe URL normalization.
  */
 object HttpDirectoryParser {
 
@@ -42,38 +42,43 @@ object HttpDirectoryParser {
         "_h5ai", "cgi-bin", "assets", "static", "css", "js", "fonts", "images", "img",
         "icons", "wp-content", "wp-includes", "wp-admin", "thumbnails", "thumbs", "sample",
         "samples", "extras", "featurettes", "trailers", "software", "games", "pc games",
-        "android", "apps", "ebooks", "music", "mp3", "audio", "songs"
+        "android", "apps", "ebooks", "music", "mp3", "audio", "songs", "tutorial", "tutorials"
     )
 
     private val IMDB_REGEX = Regex("""(?i)imdb[:\s]*([0-9]\.[0-9])""")
+    private val SIZE_REGEX = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB|KB|GiB|MiB|KiB|G|M|K)\b""", RegexOption.IGNORE_CASE)
 
     /**
      * Parses h5ai POST API JSON response: {"items": [{"href": "/...", "size": 123, "time": ...}]}
+     * Properly preserves share prefixes (e.g., /DHAKA-FLIX-14/) and safely percent-encodes paths.
      */
     fun parseH5aiJson(jsonBody: String, baseUrl: String): List<DirectoryEntry> {
         val root = runCatching { json.parseToJsonElement(jsonBody).jsonObject }.getOrNull()
             ?: return emptyList()
         val items = root["items"]?.jsonArray ?: return emptyList()
-        val baseUri = runCatching { URI(ensureTrailingSlash(baseUrl)) }.getOrNull() ?: return emptyList()
+        val normalizedBase = BdixNetworkFactory.normalizeMediaUrl(ensureTrailingSlash(baseUrl))
+        val baseUri = runCatching { URI(normalizedBase) }.getOrNull() ?: return emptyList()
         val origin = "${baseUri.scheme}://${baseUri.authority}"
+        val currentRawPath = (baseUri.rawPath ?: "/").trimEnd('/')
 
         val entries = mutableListOf<DirectoryEntry>()
-        val currentPathNormalized = baseUri.path?.trimEnd('/') ?: ""
 
         for (element in items) {
             val obj = element as? JsonObject ?: continue
-            val href = obj["href"]?.jsonPrimitive?.content ?: continue
+            val href = obj["href"]?.jsonPrimitive?.content?.trim() ?: continue
+            if (href.isEmpty() || href.contains("_h5ai", ignoreCase = true)) continue
+
             val normalizedHref = href.trimEnd('/')
-            if (normalizedHref == currentPathNormalized || normalizedHref.isEmpty()) continue
-            if (href.contains("_h5ai", ignoreCase = true)) continue
+            if (normalizedHref == currentRawPath || normalizedHref.isEmpty()) continue
 
             val isDir = href.endsWith("/")
             val size = obj["size"]?.jsonPrimitive?.longOrNull
-            val resolvedUrl = if (href.startsWith("http://") || href.startsWith("https://")) {
-                href
-            } else {
-                origin + (if (href.startsWith("/")) href else "/$href")
+            val resolvedRaw = when {
+                href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true) -> href
+                href.startsWith("/") -> "$origin$href"
+                else -> "${normalizedBase.trimEnd('/')}/$href"
             }
+            val resolvedUrl = BdixNetworkFactory.normalizeMediaUrl(resolvedRaw)
 
             val rawName = decodeSegment(normalizedHref.substringAfterLast('/'))
             if (rawName.isBlank() || rawName == "." || rawName == "..") continue
@@ -97,10 +102,10 @@ object HttpDirectoryParser {
      * Parses Apache/Nginx/h5ai HTML directory listings and BDIX media portal pages.
      */
     fun parseHtmlListing(html: String, pageUrl: String): List<DirectoryEntry> {
-        val normalizedPageUrl = ensureTrailingSlash(pageUrl)
+        val normalizedPageUrl = BdixNetworkFactory.normalizeMediaUrl(ensureTrailingSlash(pageUrl))
         val doc = Jsoup.parse(html, normalizedPageUrl)
         val pageUri = runCatching { URI(normalizedPageUrl) }.getOrNull() ?: return emptyList()
-        val pagePath = pageUri.path ?: "/"
+        val pagePath = pageUri.rawPath ?: "/"
 
         val entries = mutableListOf<DirectoryEntry>()
         val seen = mutableSetOf<String>()
@@ -123,19 +128,28 @@ object HttpDirectoryParser {
                 rawHref.contains("_h5ai", ignoreCase = true)
             ) continue
 
-            val absUrl = anchor.absUrl("href").trim()
+            val rawAbs = anchor.absUrl("href").trim().ifEmpty {
+                resolveFallbackUrl(normalizedPageUrl, rawHref)
+            }
+            val absUrl = BdixNetworkFactory.normalizeMediaUrl(rawAbs)
             if (absUrl.isEmpty() || !seen.add(absUrl)) continue
 
             val resolvedUri = runCatching { URI(absUrl) }.getOrNull() ?: continue
-            // Keep crawl confined to same host (or direct file links on same domain)
-            if (!resolvedUri.host.equals(pageUri.host, ignoreCase = true)) continue
-
-            val resolvedPath = resolvedUri.path ?: ""
-            // Skip links that go upward above current directory in autoindex
-            if (resolvedPath.length < pagePath.length && pagePath.startsWith(resolvedPath)) continue
-            if (resolvedPath.trimEnd('/') == pagePath.trimEnd('/')) continue
-
+            // Allow same-host links OR direct video links hosted on mirror subdomains (e.g. fs1.circleftp.net)
+            val resolvedPath = resolvedUri.rawPath ?: ""
             val lastSegment = decodeSegment(resolvedPath.trimEnd('/').substringAfterLast('/'))
+            val ext = lastSegment.substringAfterLast('.', "").lowercase()
+            val isVideo = ext in VIDEO_EXTENSIONS
+            val isSubtitle = ext in SUBTITLE_EXTENSIONS
+            val isImage = ext in IMAGE_EXTENSIONS
+
+            val sameHost = resolvedUri.host.equals(pageUri.host, ignoreCase = true)
+            if (!sameHost && !isVideo) continue
+
+            // Skip links that go upward above current directory in autoindex
+            if (sameHost && resolvedPath.length < pagePath.length && pagePath.startsWith(resolvedPath)) continue
+            if (sameHost && resolvedPath.trimEnd('/') == pagePath.trimEnd('/')) continue
+
             val displayName = when {
                 lastSegment.isNotBlank() && lastSegment.contains('.') -> lastSegment
                 linkText.isNotBlank() -> linkText.trimEnd('/')
@@ -143,16 +157,11 @@ object HttpDirectoryParser {
             }
             if (displayName.isBlank()) continue
 
-            val ext = lastSegment.substringAfterLast('.', "").lowercase()
-            val isVideo = ext in VIDEO_EXTENSIONS
-            val isSubtitle = ext in SUBTITLE_EXTENSIONS
-            val isImage = ext in IMAGE_EXTENSIONS
             val isDirectory = rawHref.endsWith("/") ||
                 (!isVideo && !isSubtitle && !isImage && !lastSegment.contains('.'))
 
             if (isDirectory && displayName.lowercase() in IGNORED_DIRS) continue
 
-            // Extract optional poster <img> or inline IMDb rating from parent card in portal pages
             val parentBlock = anchor.parent()
             val poster = anchor.selectFirst("img[src]")?.absUrl("src")?.takeIf { it.isNotBlank() }
                 ?: parentBlock?.selectFirst("img[src]")?.absUrl("src")?.takeIf { it.isNotBlank() }
@@ -168,7 +177,7 @@ object HttpDirectoryParser {
                 isVideo = isVideo,
                 isSubtitle = isSubtitle,
                 isImage = isImage,
-                inlinePosterUrl = poster,
+                inlinePosterUrl = poster?.let { BdixNetworkFactory.normalizeMediaUrl(it) },
                 inlineImdbRating = inlineRating
             )
         }
@@ -192,13 +201,21 @@ object HttpDirectoryParser {
             Jsoup.parse(html).title().trim().takeIf { it.isNotBlank() }
         }.getOrNull()
 
+    private fun resolveFallbackUrl(base: String, href: String): String {
+        val origin = BdixNetworkFactory.originOf(base) ?: return href
+        return when {
+            href.startsWith("http://", true) || href.startsWith("https://", true) -> href
+            href.startsWith("//") -> "http:$href"
+            href.startsWith("/") -> "$origin$href"
+            else -> "${base.trimEnd('/')}/$href"
+        }
+    }
+
     private fun decodeSegment(segment: String): String =
         runCatching { URLDecoder.decode(segment, "UTF-8") }.getOrDefault(segment)
 
     private fun ensureTrailingSlash(url: String): String =
         if (url.endsWith("/") || url.contains("?")) url else "$url/"
-
-    private val SIZE_REGEX = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB|KB|GiB|MiB|KiB|G|M|K)\b""", RegexOption.IGNORE_CASE)
 
     private fun extractApproximateSize(text: String): Long? {
         val match = SIZE_REGEX.find(text) ?: return null

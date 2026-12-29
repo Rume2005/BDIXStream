@@ -1,5 +1,6 @@
 package com.bdixstream.app.ui.screens
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,10 +25,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Button
@@ -51,11 +54,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.bdixstream.app.data.local.EpisodeEntity
 import com.bdixstream.app.data.local.MediaItemEntity
 import com.bdixstream.app.data.model.MediaType
@@ -64,12 +70,20 @@ import com.bdixstream.app.ui.components.ImdbRatingBadge
 import com.bdixstream.app.ui.components.formatBytes
 import com.bdixstream.app.ui.theme.BdixColors
 
+private val DetailScrim = Brush.verticalGradient(
+    0.0f to Color(0x8C000000),
+    0.45f to Color(0x59000000),
+    1.0f to BdixColors.Background
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaDetailScreen(
     media: MediaItemEntity?,
     episodes: List<EpisodeEntity>,
+    isCastConnected: Boolean,
     onBack: () -> Unit,
+    onCastClick: (title: String, streamUrl: String) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
     onPlayMedia: (MediaItemEntity) -> Unit,
     onPlayEpisode: (MediaItemEntity, EpisodeEntity) -> Unit,
@@ -87,14 +101,40 @@ fun MediaDetailScreen(
         return
     }
 
-    val seasons = remember(episodes) {
-        episodes.map { it.seasonNumber }.distinct().sorted()
-    }
-    var selectedSeason by remember(seasons) {
-        mutableIntStateOf(seasons.firstOrNull() ?: 1)
-    }
+    val context = LocalContext.current
+    val seasons = remember(episodes) { episodes.map { it.seasonNumber }.distinct().sorted() }
+    var selectedSeason by remember(seasons) { mutableIntStateOf(seasons.firstOrNull() ?: 1) }
     val seasonEpisodes = remember(episodes, selectedSeason) {
         episodes.filter { it.seasonNumber == selectedSeason }
+    }
+
+    val primaryStreamUrl = remember(media, episodes) {
+        if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) episodes.first().streamUrl
+        else media.streamUrl
+    }
+
+    val heroUrl = media.backdropUrl ?: media.posterUrl
+    val heroRequest = remember(heroUrl) {
+        heroUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(720, 420)
+                .precision(Precision.INEXACT)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .crossfade(false)
+                .build()
+        }
+    }
+    val posterRequest = remember(media.posterUrl) {
+        media.posterUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(240, 360)
+                .precision(Precision.INEXACT)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .crossfade(false)
+                .build()
+        }
     }
 
     LazyColumn(
@@ -104,38 +144,25 @@ fun MediaDetailScreen(
         contentPadding = PaddingValues(bottom = 32.dp)
     ) {
         // Backdrop + Poster Header
-        item {
+        item(key = "detail_hero") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(290.dp)
+                    .height(280.dp)
             ) {
-                val heroUrl = media.backdropUrl ?: media.posterUrl
-                if (!heroUrl.isNullOrBlank()) {
-                    SubcomposeAsyncImage(
-                        model = heroUrl,
+                GeneratedPosterPlaceholder(media)
+                if (heroRequest != null) {
+                    AsyncImage(
+                        model = heroRequest,
                         contentDescription = media.title,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        error = { GeneratedPosterPlaceholder(media) }
+                        modifier = Modifier.fillMaxSize()
                     )
-                } else {
-                    GeneratedPosterPlaceholder(media)
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color.Black.copy(alpha = 0.55f),
-                                0.45f to Color.Black.copy(alpha = 0.35f),
-                                1.0f to BdixColors.Background
-                            )
-                        )
-                )
+                Box(modifier = Modifier.fillMaxSize().background(DetailScrim))
 
-                // Top Bar
+                // Top Bar with Back, Favorite, and Top-Right Cast button
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -145,24 +172,37 @@ fun MediaDetailScreen(
                 ) {
                     IconButton(
                         onClick = onBack,
-                        modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape)
+                        modifier = Modifier.background(Color(0x80000000), CircleShape)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                     }
 
-                    IconButton(
-                        onClick = { onToggleFavorite(media) },
-                        modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = if (media.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Favorite",
-                            tint = if (media.isFavorite) BdixColors.Crimson else Color.White
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IconButton(
+                            onClick = { onToggleFavorite(media) },
+                            modifier = Modifier.background(Color(0x80000000), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = if (media.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = "Favorite",
+                                tint = if (media.isFavorite) BdixColors.Crimson else Color.White
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { onCastClick(media.title, primaryStreamUrl) },
+                            modifier = Modifier.background(Color(0x80000000), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
+                                contentDescription = "Cast to TV",
+                                tint = if (isCastConnected) BdixColors.Emerald else Color.White
+                            )
+                        }
                     }
                 }
 
-                // Bottom Poster + Title Block
+                // Bottom Poster + Title
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     modifier = Modifier
@@ -172,21 +212,19 @@ fun MediaDetailScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(96.dp)
-                            .height(142.dp)
+                            .width(92.dp)
+                            .height(136.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(10.dp))
                     ) {
-                        if (!media.posterUrl.isNullOrBlank()) {
-                            SubcomposeAsyncImage(
-                                model = media.posterUrl,
+                        GeneratedPosterPlaceholder(media)
+                        if (posterRequest != null) {
+                            AsyncImage(
+                                model = posterRequest,
                                 contentDescription = media.title,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                                error = { GeneratedPosterPlaceholder(media) }
+                                modifier = Modifier.fillMaxSize()
                             )
-                        } else {
-                            GeneratedPosterPlaceholder(media)
                         }
                     }
 
@@ -227,7 +265,7 @@ fun MediaDetailScreen(
                         Text(
                             text = media.title,
                             color = Color.White,
-                            fontSize = 22.sp,
+                            fontSize = 21.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
@@ -251,8 +289,8 @@ fun MediaDetailScreen(
             }
         }
 
-        // Metadata Specs Row (Year, Language, Runtime / Seasons, Size)
-        item {
+        // Metadata Specs, Actions & Server Info
+        item(key = "detail_meta") {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 Spacer(Modifier.height(8.dp))
 
@@ -268,17 +306,11 @@ fun MediaDetailScreen(
                 }.joinToString("  •  ")
 
                 if (specs.isNotBlank()) {
-                    Text(
-                        text = specs,
-                        color = BdixColors.TextSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Text(text = specs, color = BdixColors.TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
 
                 Spacer(Modifier.height(10.dp))
 
-                // Genre Pills
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -302,16 +334,12 @@ fun MediaDetailScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Play & External Player Buttons
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     val primaryCta = when {
-                        media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty() -> {
-                            val firstEp = episodes.first()
-                            "Play ${firstEp.episodeCode}"
-                        }
+                        media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty() -> "Play ${episodes.first().episodeCode}"
                         media.lastPositionMs > 5_000L -> "Resume Movie"
                         else -> "Play Movie"
                     }
@@ -336,12 +364,7 @@ fun MediaDetailScreen(
                     }
 
                     OutlinedButton(
-                        onClick = {
-                            val url = if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) {
-                                episodes.first().streamUrl
-                            } else media.streamUrl
-                            onOpenExternal(media.title, url, media.subtitleUrl)
-                        },
+                        onClick = { onOpenExternal(media.title, primaryStreamUrl, media.subtitleUrl) },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.height(46.dp)
                     ) {
@@ -351,7 +374,6 @@ fun MediaDetailScreen(
                     }
                 }
 
-                // Connected BDIX Server Source Card
                 Spacer(Modifier.height(14.dp))
                 Surface(
                     color = BdixColors.Surface,
@@ -384,34 +406,24 @@ fun MediaDetailScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Subtitles, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Auto-detected BDIX subtitle track ready",
-                                    color = BdixColors.ImdbGold,
-                                    fontSize = 11.sp
-                                )
+                                Text("Auto-detected BDIX subtitle track ready", color = BdixColors.ImdbGold, fontSize = 11.sp)
                             }
                         }
                     }
                 }
 
-                // Synopsis
                 if (!media.overview.isNullOrBlank()) {
                     Spacer(Modifier.height(14.dp))
                     Text("Synopsis", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = media.overview,
-                        color = BdixColors.TextSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp
-                    )
+                    Text(text = media.overview, color = BdixColors.TextSecondary, fontSize = 13.sp, lineHeight = 20.sp)
                 }
             }
         }
 
         // TV Series Season Tabs & Episodes
         if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) {
-            item {
+            item(key = "episodes_header") {
                 Spacer(Modifier.height(18.dp))
                 Text(
                     text = "Episodes",
@@ -425,7 +437,7 @@ fun MediaDetailScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(seasons) { sNum ->
+                    items(seasons, key = { "season_$it" }) { sNum ->
                         FilterChip(
                             selected = selectedSeason == sNum,
                             onClick = { selectedSeason = sNum },
@@ -442,13 +454,11 @@ fun MediaDetailScreen(
                 Spacer(Modifier.height(8.dp))
             }
 
-            items(seasonEpisodes, key = { it.id }) { ep ->
+            items(seasonEpisodes, key = { it.id }, contentType = { "episode" }) { ep ->
                 EpisodeRowItem(
                     episode = ep,
                     onPlay = { onPlayEpisode(media, ep) },
-                    onExternal = {
-                        onOpenExternal("${media.title} - ${ep.episodeCode}", ep.streamUrl, ep.subtitleUrl)
-                    }
+                    onExternal = { onOpenExternal("${media.title} - ${ep.episodeCode}", ep.streamUrl, ep.subtitleUrl) }
                 )
             }
         }
@@ -475,7 +485,7 @@ private fun EpisodeRowItem(
                 Surface(
                     color = BdixColors.Crimson.copy(alpha = 0.2f),
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = BdixColors.CrimsonSoft)
@@ -484,19 +494,10 @@ private fun EpisodeRowItem(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = episode.episodeCode,
-                            color = BdixColors.ImdbGold,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text(episode.episodeCode, color = BdixColors.ImdbGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         if (!episode.quality.isNullOrBlank()) {
                             Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = episode.quality,
-                                color = BdixColors.TextMuted,
-                                fontSize = 11.sp
-                            )
+                            Text(episode.quality, color = BdixColors.TextMuted, fontSize = 11.sp)
                         }
                         val sizeStr = formatBytes(episode.fileSizeBytes)
                         if (sizeStr.isNotBlank()) {

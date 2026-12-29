@@ -22,6 +22,8 @@ class SettingsStore(private val context: Context) {
         val TMDB_API_KEY = stringPreferencesKey("tmdb_api_key")
         val ENABLE_TVMAZE = booleanPreferencesKey("enable_tvmaze")
         val ENABLE_DEMO_SERVER = booleanPreferencesKey("enable_demo_server")
+        val AUTO_CONNECT_LOWEST_LATENCY = booleanPreferencesKey("auto_connect_lowest_latency")
+        val ACTIVE_SERVER_ID = stringPreferencesKey("active_server_id")
         val PROBE_TIMEOUT_MS = intPreferencesKey("probe_timeout_ms")
         val MAX_CRAWL_DEPTH = intPreferencesKey("max_crawl_depth")
         val MAX_ITEMS_PER_SERVER = intPreferencesKey("max_items_per_server")
@@ -35,9 +37,11 @@ class SettingsStore(private val context: Context) {
             tmdbApiKey = prefs[Keys.TMDB_API_KEY] ?: "",
             enableTvMazeEnrichment = prefs[Keys.ENABLE_TVMAZE] ?: true,
             enableDemoServer = prefs[Keys.ENABLE_DEMO_SERVER] ?: true,
-            probeTimeoutMs = prefs[Keys.PROBE_TIMEOUT_MS] ?: 2800,
+            autoConnectLowestLatency = prefs[Keys.AUTO_CONNECT_LOWEST_LATENCY] ?: true,
+            activeServerId = prefs[Keys.ACTIVE_SERVER_ID] ?: "",
+            probeTimeoutMs = prefs[Keys.PROBE_TIMEOUT_MS] ?: 2200,
             maxCrawlDepth = prefs[Keys.MAX_CRAWL_DEPTH] ?: 3,
-            maxItemsPerServer = prefs[Keys.MAX_ITEMS_PER_SERVER] ?: 350,
+            maxItemsPerServer = prefs[Keys.MAX_ITEMS_PER_SERVER] ?: 180,
             preferExternalPlayer = prefs[Keys.PREFER_EXTERNAL_PLAYER] ?: false,
             defaultPlaybackSpeed = prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f
         )
@@ -53,9 +57,11 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.TMDB_API_KEY] = updated.tmdbApiKey.trim()
             prefs[Keys.ENABLE_TVMAZE] = updated.enableTvMazeEnrichment
             prefs[Keys.ENABLE_DEMO_SERVER] = updated.enableDemoServer
-            prefs[Keys.PROBE_TIMEOUT_MS] = updated.probeTimeoutMs.coerceIn(1000, 10000)
+            prefs[Keys.AUTO_CONNECT_LOWEST_LATENCY] = updated.autoConnectLowestLatency
+            prefs[Keys.ACTIVE_SERVER_ID] = updated.activeServerId
+            prefs[Keys.PROBE_TIMEOUT_MS] = updated.probeTimeoutMs.coerceIn(1000, 8000)
             prefs[Keys.MAX_CRAWL_DEPTH] = updated.maxCrawlDepth.coerceIn(1, 5)
-            prefs[Keys.MAX_ITEMS_PER_SERVER] = updated.maxItemsPerServer.coerceIn(50, 1500)
+            prefs[Keys.MAX_ITEMS_PER_SERVER] = updated.maxItemsPerServer.coerceIn(50, 800)
             prefs[Keys.PREFER_EXTERNAL_PLAYER] = updated.preferExternalPlayer
             prefs[Keys.DEFAULT_PLAYBACK_SPEED] = updated.defaultPlaybackSpeed.coerceIn(0.5f, 2.0f)
         }

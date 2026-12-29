@@ -11,12 +11,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import java.net.Inet4Address
@@ -26,8 +28,8 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 /**
- * Probes BDIX servers (HTTP/h5ai/Emby/Jellyfin/FTP/Portal) and gathers rich server details:
- * latency, resolved IP, server software header, banner, detected protocol, and root media folders.
+ * Probes BDIX servers (DhakaFlix h5ai, CircleFTP REST API, HTTP AutoIndex, Emby/Jellyfin, Native FTP)
+ * with low-RAM bounded body reads and gathers latency, IP, engine, banner, and root directories.
  */
 class BdixServerScanner(private val baseClient: OkHttpClient) {
 
@@ -38,14 +40,15 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
             if (server.isDemo || server.protocol == ServerProtocol.DEMO_SANDBOX) {
                 return@withContext server.copy(
                     status = ServerStatus.ONLINE,
-                    latencyMs = 4L,
+                    latencyMs = 999L,
                     resolvedIp = "127.0.0.1",
                     lastCheckedAt = System.currentTimeMillis(),
                     lastError = null
                 )
             }
 
-            val uri = runCatching { URI(server.baseUrl.trim()) }.getOrNull()
+            val normalizedBase = BdixNetworkFactory.normalizeMediaUrl(server.baseUrl.trim())
+            val uri = runCatching { URI(normalizedBase) }.getOrNull()
                 ?: return@withContext server.copy(
                     status = ServerStatus.ERROR,
                     lastCheckedAt = System.currentTimeMillis(),
@@ -73,17 +76,45 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
 
             val startNs = System.nanoTime()
 
-            // 1. Check Emby / Jellyfin public info endpoint first if port 8096 or hinted
+            // 1. CircleFTP REST API probe
+            if (server.protocol == ServerProtocol.CIRCLEFTP_API ||
+                normalizedBase.contains(":5000/api", ignoreCase = true) ||
+                host.contains("circleftp", ignoreCase = true)
+            ) {
+                val circleResult = tryProbeCircleFtp(client, server, normalizedBase, resolvedIp, startNs)
+                if (circleResult != null) return@withContext circleResult
+            }
+
+            // 2. Emby / Jellyfin probe
             if (server.protocol == ServerProtocol.EMBY_JELLYFIN || uri.port == 8096 || uri.port == 8920) {
-                val embyResult = tryProbeEmby(client, server, resolvedIp, startNs)
+                val embyResult = tryProbeEmby(client, server, normalizedBase, resolvedIp, startNs)
                 if (embyResult != null) return@withContext embyResult
             }
 
-            // 2. HTTP GET probe on root URL
+            // 3. Direct h5ai POST probe first for known h5ai servers (much faster & accurate on DhakaFlix)
+            if (server.protocol == ServerProtocol.H5AI_INDEX) {
+                val h5aiEntries = probeH5aiRoot(client, normalizedBase)
+                if (h5aiEntries.isNotEmpty()) {
+                    val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val rootDirs = h5aiEntries.filter { it.isDirectory }.map { it.name }.take(14)
+                    return@withContext server.copy(
+                        protocol = ServerProtocol.H5AI_INDEX,
+                        status = ServerStatus.ONLINE,
+                        latencyMs = latencyMs,
+                        resolvedIp = resolvedIp,
+                        serverSoftware = "BDIX HTTP • h5ai Index",
+                        serverBanner = server.name,
+                        rootDirectoriesJson = json.encodeToString(rootDirs),
+                        lastCheckedAt = System.currentTimeMillis(),
+                        lastError = null
+                    )
+                }
+            }
+
+            // 4. General HTTP GET probe (bounded 128 KB body read to keep RAM low)
             try {
                 val request = Request.Builder()
-                    .url(server.baseUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) BDIXStream/1.0")
+                    .url(normalizedBase)
                     .get()
                     .build()
 
@@ -114,18 +145,16 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                         )
                     }
 
-                    val bodySnippet = response.body?.string()?.take(200_000).orEmpty()
+                    val bodySnippet = readCappedString(response.body, 128 * 1024)
                     val title = HttpDirectoryParser.extractHtmlTitle(bodySnippet)
 
-                    // Check if Emby/Jellyfin web shell redirected here
                     if (bodySnippet.contains("Emby", ignoreCase = true) ||
                         bodySnippet.contains("Jellyfin", ignoreCase = true)
                     ) {
-                        val embyProbe = tryProbeEmby(client, server, resolvedIp, startNs)
+                        val embyProbe = tryProbeEmby(client, server, normalizedBase, resolvedIp, startNs)
                         if (embyProbe != null) return@withContext embyProbe
                     }
 
-                    // Check h5ai JSON API support
                     val isH5ai = HttpDirectoryParser.isH5aiHtml(bodySnippet) ||
                         server.protocol == ServerProtocol.H5AI_INDEX
                     var rootDirs = emptyList<String>()
@@ -136,7 +165,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                     }
 
                     if (isH5ai) {
-                        val h5aiEntries = probeH5aiRoot(client, server.baseUrl)
+                        val h5aiEntries = probeH5aiRoot(client, response.request.url.toString())
                         if (h5aiEntries.isNotEmpty()) {
                             detectedProtocol = ServerProtocol.H5AI_INDEX
                             rootDirs = h5aiEntries.filter { it.isDirectory }.map { it.name }.take(14)
@@ -184,14 +213,55 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
             }
         }
 
+    private fun tryProbeCircleFtp(
+        client: OkHttpClient,
+        server: BdixServerEntity,
+        normalizedBase: String,
+        resolvedIp: String?,
+        startNs: Long
+    ): BdixServerEntity? {
+        val apiBase = when {
+            normalizedBase.trimEnd('/').endsWith("/api", ignoreCase = true) -> normalizedBase.trimEnd('/')
+            normalizedBase.contains(":5000") -> "${normalizedBase.trimEnd('/')}/api"
+            else -> "${BdixNetworkFactory.originOf(normalizedBase) ?: normalizedBase.trimEnd('/')}:5000/api"
+        }
+        return runCatching {
+            val req = Request.Builder()
+                .url("$apiBase/posts?order=desc&limit=5")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val raw = readCappedString(resp.body, 128 * 1024)
+                val obj = json.parseToJsonElement(raw).jsonObject
+                val posts = obj["posts"]?.jsonArray ?: return null
+                val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                server.copy(
+                    baseUrl = apiBase,
+                    protocol = ServerProtocol.CIRCLEFTP_API,
+                    status = ServerStatus.ONLINE,
+                    latencyMs = latencyMs,
+                    resolvedIp = resolvedIp,
+                    serverSoftware = "CircleFTP REST API v2",
+                    serverBanner = "CircleFTP (${posts.size}+ recent uploads ready)",
+                    rootDirectoriesJson = json.encodeToString(listOf("Movies", "TV Series", "Hindi", "English", "Bangla")),
+                    lastCheckedAt = System.currentTimeMillis(),
+                    lastError = null
+                )
+            }
+        }.getOrNull()
+    }
+
     private fun tryProbeEmby(
         client: OkHttpClient,
         server: BdixServerEntity,
+        normalizedBase: String,
         resolvedIp: String?,
         startNs: Long
     ): BdixServerEntity? {
         return runCatching {
-            val cleanBase = server.baseUrl.trimEnd('/')
+            val cleanBase = normalizedBase.trimEnd('/')
             val req = Request.Builder()
                 .url("$cleanBase/System/Info/Public")
                 .header("Accept", "application/json")
@@ -199,7 +269,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
-                val raw = resp.body?.string().orEmpty()
+                val raw = readCappedString(resp.body, 64 * 1024)
                 val obj = json.parseToJsonElement(raw).jsonObject
                 val serverName = obj["ServerName"]?.jsonPrimitive?.content ?: server.name
                 val version = obj["Version"]?.jsonPrimitive?.content
@@ -223,15 +293,18 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
 
     private fun probeH5aiRoot(client: OkHttpClient, baseUrl: String): List<DirectoryEntry> {
         return runCatching {
-            val body = """{"action":"get","items":{"href":"/","what":1}}"""
+            val urlWithSlash = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
+            val targetPath = runCatching { URI(urlWithSlash).rawPath }.getOrNull()?.ifBlank { "/" } ?: "/"
+            val body = """{"action":"get","items":{"href":"$targetPath","what":1}}"""
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
             val req = Request.Builder()
-                .url(if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/")
+                .url(urlWithSlash)
+                .header("Content-Type", "application/json")
                 .post(body)
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
-                HttpDirectoryParser.parseH5aiJson(resp.body?.string().orEmpty(), baseUrl)
+                HttpDirectoryParser.parseH5aiJson(readCappedString(resp.body, 256 * 1024), urlWithSlash)
             }
         }.getOrDefault(emptyList())
     }
@@ -248,6 +321,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
             ftp.connectTimeout = timeoutMs
             ftp.defaultTimeout = timeoutMs
             ftp.controlEncoding = "UTF-8"
+            ftp.isRemoteVerificationEnabled = false
             val port = if (uri.port > 0) uri.port else 21
             ftp.connect(uri.host, port)
             val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
@@ -303,10 +377,6 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
         }
     }
 
-    /**
-     * Fetches current Android network type, local IP, and public ISP/ASN info so users
-     * can see which Bangladesh ISP they are connected to for BDIX peering.
-     */
     suspend fun fetchNetworkDiagnostics(context: Context): NetworkDiagnostics =
         withContext(Dispatchers.IO) {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -316,7 +386,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                 caps == null -> "Offline"
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile Data (BDIX usually requires Wi-Fi/Broadband)"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile Data"
                 else -> "Connected"
             }
 
@@ -331,8 +401,8 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
 
             runCatching {
                 val client = baseClient.newBuilder()
-                    .connectTimeout(3500, TimeUnit.MILLISECONDS)
-                    .readTimeout(3500, TimeUnit.MILLISECONDS)
+                    .connectTimeout(3000, TimeUnit.MILLISECONDS)
+                    .readTimeout(3000, TimeUnit.MILLISECONDS)
                     .build()
                 val req = Request.Builder()
                     .url("https://ipwho.is/")
@@ -341,7 +411,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                        val root = json.parseToJsonElement(readCappedString(resp.body, 32 * 1024)).jsonObject
                         publicIp = root["ip"]?.jsonPrimitive?.content
                         city = root["city"]?.jsonPrimitive?.content
                         country = root["country"]?.jsonPrimitive?.content
@@ -375,4 +445,17 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
             ?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
             ?.hostAddress
     }.getOrNull()
+
+    companion object {
+        fun readCappedString(body: ResponseBody?, maxBytes: Int): String {
+            if (body == null) return ""
+            return runCatching {
+                val source = body.source()
+                source.request(maxBytes.toLong())
+                val buffer = source.buffer
+                val toRead = minOf(buffer.size, maxBytes.toLong())
+                buffer.clone().readUtf8(toRead)
+            }.getOrDefault("")
+        }
+    }
 }

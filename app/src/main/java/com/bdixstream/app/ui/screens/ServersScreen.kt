@@ -21,7 +21,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -29,7 +33,6 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -71,12 +74,16 @@ import java.util.Locale
 @Composable
 fun ServersScreen(
     servers: List<BdixServerEntity>,
+    activeServerId: String,
     diagnostics: NetworkDiagnostics,
     scanState: ScanState,
     crawlProgress: CrawlProgress?,
+    isCastConnected: Boolean,
+    onBack: () -> Unit,
+    onCastClick: () -> Unit,
     onRefreshDiagnostics: () -> Unit,
-    onScanAll: () -> Unit,
-    onSyncAllOnline: () -> Unit,
+    onAutoScanAndSync: () -> Unit,
+    onSelectActiveServer: (BdixServerEntity) -> Unit,
     onProbeSingle: (String) -> Unit,
     onSyncSingle: (BdixServerEntity) -> Unit,
     onBrowseServer: (String) -> Unit,
@@ -85,167 +92,128 @@ fun ServersScreen(
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
 
-    val onlineCount = servers.count { it.status == ServerStatus.ONLINE }
+    val onlineRealCount = servers.count { !it.isDemo && it.status == ServerStatus.ONLINE }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(BdixColors.Background),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(BdixColors.Background)
     ) {
-        // Header + Add Custom Server
-        item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    Text(
-                        text = "BDIX FTP Servers",
-                        color = BdixColors.TextPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "$onlineCount connected out of ${servers.size} configured",
-                        color = BdixColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-                Button(
-                    onClick = { showAddDialog = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add FTP", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
+        // Top bar with Back, Add FTP, and Top-Right Cast button
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("BDIX FTP Servers", color = BdixColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("$onlineRealCount connected • Auto-picks lowest ping", color = BdixColors.TextSecondary, fontSize = 11.sp)
+            }
+            TextButton(onClick = { showAddDialog = true }) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = BdixColors.CrimsonSoft, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("Add FTP", color = BdixColors.CrimsonSoft, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            IconButton(onClick = onCastClick) {
+                Icon(
+                    imageVector = if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
+                    contentDescription = "Cast",
+                    tint = if (isCastConnected) BdixColors.Emerald else Color.White
+                )
             }
         }
 
-        // Network & ISP Diagnostics Card
-        item {
-            IspDiagnosticsCard(
-                diagnostics = diagnostics,
-                onRefresh = onRefreshDiagnostics
-            )
-        }
-
-        // Primary Scanner & Sync Controls
-        item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Button(
-                    onClick = onScanAll,
-                    enabled = !scanState.isScanning,
-                    colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (scanState.isScanning) "Scanning..." else "Scan Connected BDIX",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = onSyncAllOnline,
-                    enabled = onlineCount > 0 && crawlProgress == null,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Sync, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Sync Online", color = Color.White, fontSize = 13.sp)
-                }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(key = "isp_card") {
+                IspDiagnosticsCard(diagnostics = diagnostics, onRefresh = onRefreshDiagnostics)
             }
-        }
 
-        // Live Scan Progress
-        if (scanState.isScanning) {
-            item {
-                Surface(
-                    color = BdixColors.SurfaceElevated,
+            item(key = "auto_btn") {
+                Button(
+                    onClick = onAutoScanAndSync,
+                    enabled = !scanState.isScanning && crawlProgress == null,
+                    colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = "Probing BDIX Servers (${scanState.checkedCount}/${scanState.totalCount}) • ${scanState.lastScannedName}",
-                            color = BdixColors.ImdbGold,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        val progress = if (scanState.totalCount > 0) {
-                            scanState.checkedCount.toFloat() / scanState.totalCount.toFloat()
-                        } else 0f
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            color = BdixColors.ImdbGold,
-                            trackColor = BdixColors.SurfaceBorder,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (scanState.isScanning) "Auto-Scanning BDIX..." else "Re-Scan & Auto-Sync Fastest Server",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
+            if (scanState.isScanning) {
+                item(key = "scan_progress") {
+                    Surface(color = BdixColors.SurfaceElevated, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Probing (${scanState.checkedCount}/${scanState.totalCount}) • ${scanState.lastScannedName}",
+                                color = BdixColors.ImdbGold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            val progress = if (scanState.totalCount > 0) scanState.checkedCount.toFloat() / scanState.totalCount else 0f
+                            LinearProgressIndicator(progress = { progress }, color = BdixColors.ImdbGold, trackColor = BdixColors.SurfaceBorder, modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
             }
-        }
 
-        // Live Crawl Progress
-        if (crawlProgress != null) {
-            item {
-                Surface(
-                    color = BdixColors.SurfaceElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, BdixColors.Emerald.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = "Indexing ${crawlProgress.serverName} — ${crawlProgress.videosFound} videos found",
-                            color = BdixColors.Emerald,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Folder (${crawlProgress.directoriesScanned}): ${crawlProgress.currentDirectory}",
-                            color = BdixColors.TextSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(
-                            color = BdixColors.Emerald,
-                            trackColor = BdixColors.SurfaceBorder,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+            if (crawlProgress != null) {
+                item(key = "crawl_progress") {
+                    Surface(
+                        color = BdixColors.SurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, BdixColors.Emerald.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "Auto-Syncing ${crawlProgress.serverName} — ${crawlProgress.videosFound} titles",
+                                color = BdixColors.Emerald,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = crawlProgress.currentDirectory,
+                                color = BdixColors.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(color = BdixColors.Emerald, trackColor = BdixColors.SurfaceBorder, modifier = Modifier.fillMaxWidth())
+                        }
                     }
                 }
             }
-        }
 
-        // Server List
-        items(servers, key = { it.id }) { server ->
-            BdixServerCard(
-                server = server,
-                onProbe = { onProbeSingle(server.id) },
-                onSync = { onSyncSingle(server) },
-                onBrowse = { onBrowseServer(server.id) },
-                onDelete = if (server.isCustom) { { onDeleteServer(server.id) } } else null
-            )
+            items(servers, key = { it.id }, contentType = { "server" }) { server ->
+                BdixServerCard(
+                    server = server,
+                    isAutoSelected = server.id == activeServerId && server.status == ServerStatus.ONLINE,
+                    onSelectActive = { onSelectActiveServer(server) },
+                    onProbe = { onProbeSingle(server.id) },
+                    onSync = { onSyncSingle(server) },
+                    onBrowse = { onBrowseServer(server.id) },
+                    onDelete = if (server.isCustom) { { onDeleteServer(server.id) } } else null
+                )
+            }
         }
     }
 
@@ -261,10 +229,7 @@ fun ServersScreen(
 }
 
 @Composable
-private fun IspDiagnosticsCard(
-    diagnostics: NetworkDiagnostics,
-    onRefresh: () -> Unit
-) {
+private fun IspDiagnosticsCard(diagnostics: NetworkDiagnostics, onRefresh: () -> Unit) {
     Surface(
         color = BdixColors.Surface,
         shape = RoundedCornerShape(14.dp),
@@ -281,32 +246,21 @@ private fun IspDiagnosticsCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.NetworkCheck, contentDescription = null, tint = BdixColors.SkyBlue, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Your Network & ISP Details",
-                        color = BdixColors.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
+                    Text("Your Network & ISP Details", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 }
                 IconButton(onClick = onRefresh, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh ISP", tint = BdixColors.TextSecondary, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = BdixColors.TextSecondary, modifier = Modifier.size(16.dp))
                 }
             }
-
-            Spacer(Modifier.height(8.dp))
-
+            Spacer(Modifier.height(6.dp))
             DetailRow("Connection", diagnostics.connectionType)
             DetailRow("ISP", diagnostics.ispName ?: "Detecting...")
             DetailRow("Public IP / ASN", listOfNotNull(diagnostics.publicIp, diagnostics.asn).joinToString(" • ").ifBlank { "—" })
             DetailRow("Local IP", diagnostics.localIp)
             DetailRow(
                 "BDIX Region",
-                if (diagnostics.isBangladeshIp) {
-                    "Bangladesh (${diagnostics.city ?: "BD"}) — BDIX Ready"
-                } else {
-                    listOfNotNull(diagnostics.city, diagnostics.country).joinToString(", ")
-                        .ifBlank { "External / Checking" }
-                },
+                if (diagnostics.isBangladeshIp) "Bangladesh (${diagnostics.city ?: "BD"}) — BDIX Ready"
+                else listOfNotNull(diagnostics.city, diagnostics.country).joinToString(", ").ifBlank { "Checking..." },
                 valueColor = if (diagnostics.isBangladeshIp) BdixColors.Emerald else BdixColors.Amber
             )
         }
@@ -317,12 +271,14 @@ private fun IspDiagnosticsCard(
 @Composable
 private fun BdixServerCard(
     server: BdixServerEntity,
+    isAutoSelected: Boolean,
+    onSelectActive: () -> Unit,
     onProbe: () -> Unit,
     onSync: () -> Unit,
     onBrowse: () -> Unit,
     onDelete: (() -> Unit)?
 ) {
-    var expanded by remember { mutableStateOf(server.status == ServerStatus.ONLINE && !server.isDemo) }
+    var expanded by remember { mutableStateOf(isAutoSelected) }
 
     val statusColor = when (server.status) {
         ServerStatus.ONLINE -> BdixColors.Emerald
@@ -333,8 +289,7 @@ private fun BdixServerCard(
     }
 
     val rootDirs = remember(server.rootDirectoriesJson) {
-        runCatching { Json.decodeFromString<List<String>>(server.rootDirectoriesJson) }
-            .getOrDefault(emptyList())
+        runCatching { Json.decodeFromString<List<String>>(server.rootDirectoriesJson) }.getOrDefault(emptyList())
     }
 
     Surface(
@@ -344,11 +299,23 @@ private fun BdixServerCard(
             .fillMaxWidth()
             .border(
                 1.dp,
-                if (server.status == ServerStatus.ONLINE) BdixColors.Emerald.copy(alpha = 0.45f) else BdixColors.SurfaceBorder,
+                when {
+                    isAutoSelected -> BdixColors.Emerald
+                    server.status == ServerStatus.ONLINE -> BdixColors.Emerald.copy(alpha = 0.4f)
+                    else -> BdixColors.SurfaceBorder
+                },
                 RoundedCornerShape(14.dp)
             )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
+            if (isAutoSelected) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = BdixColors.Emerald, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("ACTIVE • LOWEST LATENCY", color = BdixColors.Emerald, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                }
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -358,34 +325,15 @@ private fun BdixServerCard(
                 StatusDot(color = statusColor)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = server.name,
-                        color = BdixColors.TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = server.baseUrl,
-                        color = BdixColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text(server.name, color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(server.baseUrl, color = BdixColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
-                // Latency / Status Pill
-                Surface(
-                    color = statusColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
+                Surface(color = statusColor.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
                     Text(
-                        text = if (server.status == ServerStatus.ONLINE && server.latencyMs != null) {
+                        text = if (server.status == ServerStatus.ONLINE && server.latencyMs != null && !server.isDemo) {
                             "${server.latencyMs} ms"
-                        } else {
-                            server.status.label
-                        },
+                        } else server.status.label,
                         color = statusColor,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -402,12 +350,8 @@ private fun BdixServerCard(
                 }
             }
 
-            // Compact Protocol & Media Counts Strip
-            Spacer(Modifier.height(8.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Surface(color = BdixColors.SurfaceElevated, shape = RoundedCornerShape(6.dp)) {
                     Text(
                         text = server.protocol.displayName,
@@ -417,31 +361,18 @@ private fun BdixServerCard(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
-                Text(
-                    text = server.ispHint,
-                    color = BdixColors.TextMuted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Text(server.ispHint, color = BdixColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (server.movieCount + server.seriesCount > 0) {
-                    Text(
-                        text = "${server.movieCount}M • ${server.seriesCount}S",
-                        color = BdixColors.ImdbGold,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("${server.movieCount}M • ${server.seriesCount}S", color = BdixColors.ImdbGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // Expanded BDIX Server Details
             AnimatedVisibility(visible = expanded) {
-                Column(modifier = Modifier.padding(top = 12.dp)) {
+                Column(modifier = Modifier.padding(top = 10.dp)) {
                     DetailRow("Resolved IP", server.resolvedIp ?: "—")
-                    DetailRow("Server Engine", server.serverSoftware ?: "Not probed yet")
-                    DetailRow("Banner / Title", server.serverBanner ?: "—")
-                    DetailRow("Indexed Media", "${server.movieCount} Movies, ${server.seriesCount} TV Series")
+                    DetailRow("Engine", server.serverSoftware ?: "Not probed yet")
+                    DetailRow("Banner", server.serverBanner ?: "—")
+                    DetailRow("Indexed", "${server.movieCount} Movies, ${server.seriesCount} TV Series")
                     if (server.lastSyncedAt != null && server.lastSyncedAt > 0L) {
                         val fmt = SimpleDateFormat("dd MMM, HH:mm", Locale.US)
                         DetailRow("Last Synced", fmt.format(Date(server.lastSyncedAt)))
@@ -451,66 +382,61 @@ private fun BdixServerCard(
                     }
 
                     if (rootDirs.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Discovered Directories", color = BdixColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Directories", color = BdixColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        Spacer(Modifier.height(4.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             rootDirs.forEach { dir ->
-                                Surface(
-                                    color = BdixColors.SurfaceElevated,
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = dir,
-                                        color = BdixColors.TextPrimary,
-                                        fontSize = 10.sp,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
+                                Surface(color = BdixColors.SurfaceElevated, shape = RoundedCornerShape(6.dp)) {
+                                    Text(dir, color = BdixColors.TextPrimary, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
                                 }
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (!isAutoSelected && server.status == ServerStatus.ONLINE) {
+                            Button(
+                                onClick = onSelectActive,
+                                colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("Use & Sync", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onSync,
+                                enabled = server.status == ServerStatus.ONLINE,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("Sync Now", color = Color.White, fontSize = 11.sp)
+                            }
+                        }
+
                         OutlinedButton(
                             onClick = onProbe,
                             shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
                         ) {
-                            Text("Probe", color = Color.White, fontSize = 12.sp)
-                        }
-
-                        Button(
-                            onClick = onSync,
-                            enabled = server.status == ServerStatus.ONLINE,
-                            colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text("Sync Media", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Ping", color = Color.White, fontSize = 11.sp)
                         }
 
                         if (server.movieCount + server.seriesCount > 0) {
                             TextButton(onClick = onBrowse) {
-                                Text("Browse", color = BdixColors.ImdbGold, fontSize = 12.sp)
+                                Text("Browse", color = BdixColors.ImdbGold, fontSize = 11.sp)
                             }
                         }
 
                         Spacer(Modifier.weight(1f))
-
                         if (onDelete != null) {
-                            IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete", tint = BdixColors.RoseError, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -522,11 +448,7 @@ private fun BdixServerCard(
 }
 
 @Composable
-private fun DetailRow(
-    label: String,
-    value: String,
-    valueColor: Color = BdixColors.TextPrimary
-) {
+private fun DetailRow(label: String, value: String, valueColor: Color = BdixColors.TextPrimary) {
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
@@ -535,14 +457,7 @@ private fun DetailRow(
     ) {
         Text(text = label, color = BdixColors.TextMuted, fontSize = 12.sp)
         Spacer(Modifier.width(12.dp))
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Text(text = value, color = valueColor, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -562,10 +477,10 @@ private fun AddCustomServerDialog(
     val selectableProtocols = listOf(
         ServerProtocol.UNKNOWN,
         ServerProtocol.H5AI_INDEX,
+        ServerProtocol.CIRCLEFTP_API,
         ServerProtocol.HTTP_DIRECTORY,
         ServerProtocol.EMBY_JELLYFIN,
-        ServerProtocol.FTP_NATIVE,
-        ServerProtocol.HTML_PORTAL
+        ServerProtocol.FTP_NATIVE
     )
 
     AlertDialog(
@@ -574,44 +489,16 @@ private fun AddCustomServerDialog(
         title = { Text("Add Custom BDIX Server", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Server Name (e.g. My ISP FTP)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("URL / IP (http://172.16.x.x or ftp://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = ispHint,
-                    onValueChange = { ispHint = it },
-                    label = { Text("ISP Name (Optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Server Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL / IP (http://172.16.x.x or ftp://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = ispHint, onValueChange = { ispHint = it }, label = { Text("ISP Name (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Text("Protocol", color = BdixColors.TextSecondary, fontSize = 12.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     selectableProtocols.forEach { p ->
-                        FilterChip(
-                            selected = protocol == p,
-                            onClick = { protocol = p },
-                            label = { Text(p.displayName, fontSize = 11.sp) }
-                        )
+                        FilterChip(selected = protocol == p, onClick = { protocol = p }, label = { Text(p.displayName, fontSize = 11.sp) })
                     }
                 }
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("Username (Optional for Emby / FTP)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Username (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
@@ -626,26 +513,15 @@ private fun AddCustomServerDialog(
             Button(
                 onClick = {
                     if (url.isNotBlank()) {
-                        onConfirm(
-                            name.ifBlank { url },
-                            url,
-                            protocol,
-                            ispHint,
-                            username.ifBlank { null },
-                            password.ifBlank { null }
-                        )
+                        onConfirm(name.ifBlank { url }, url, protocol, ispHint, username.ifBlank { null }, password.ifBlank { null })
                     }
                 },
                 enabled = url.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson)
-            ) {
-                Text("Add & Probe")
-            }
+            ) { Text("Add & Auto-Sync") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = BdixColors.TextSecondary)
-            }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = BdixColors.TextSecondary) }
         }
     )
 }

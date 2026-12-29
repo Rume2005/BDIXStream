@@ -1,5 +1,6 @@
 package com.bdixstream.app.data.local
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -8,6 +9,7 @@ import com.bdixstream.app.data.model.MediaType
 import com.bdixstream.app.data.model.ServerProtocol
 import com.bdixstream.app.data.model.ServerStatus
 
+@Immutable
 @Entity(tableName = "bdix_servers")
 data class BdixServerEntity(
     @PrimaryKey val id: String,
@@ -35,6 +37,7 @@ data class BdixServerEntity(
     val lastError: String? = null
 )
 
+@Immutable
 @Entity(
     tableName = "media_items",
     indices = [
@@ -87,6 +90,7 @@ data class MediaItemEntity(
         } else 0f
 }
 
+@Immutable
 @Entity(
     tableName = "episodes",
     foreignKeys = [

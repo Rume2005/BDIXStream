@@ -12,6 +12,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -36,23 +38,32 @@ data class CrawlResult(
     val seriesCount: Int
 )
 
+data class ResolvedStream(
+    val playableUrl: String,
+    val subtitleUrl: String? = null,
+    val diagnosticNote: String? = null
+)
+
 /**
- * Unified multi-protocol media indexer for BDIX servers:
- * - h5ai JSON & HTML indexes (DhakaFlix / SamOnline)
- * - Apache / Nginx / Caddy autoindex HTTP servers (FTPBD, CircleFTP, DiscoveryFTP, etc.)
- * - Emby / Jellyfin Media Server APIs (CTG Flix, Takdhum, RoarZone, etc.)
- * - Native FTP protocol via Apache Commons Net (ftp://...)
- * - HTML BDIX media portals
- * - Built-in Demo Sandbox
+ * Unified, low-RAM multi-protocol media indexer & stream resolver for Bangladesh BDIX servers:
+ * - CircleFTP REST API (:5000/api/posts)
+ * - DhakaFlix / SamOnline h5ai JSON & HTML indexes (/DHAKA-FLIX-14/, /DHAKA-FLIX-12/, etc.)
+ * - Apache / Nginx / Caddy autoindex HTTP servers (FTPBD, DiscoveryFTP, etc.)
+ * - Emby / Jellyfin Media Server APIs
+ * - Native FTP protocol (ftp://) with NAT-safe passive mode
+ * - Built-in Demo Sandbox fallback
  */
-class BdixMediaCrawler(private val baseClient: OkHttpClient) {
+class BdixMediaCrawler(
+    private val baseClient: OkHttpClient,
+    private val streamingClient: OkHttpClient = baseClient
+) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun crawlServer(
         server: BdixServerEntity,
         maxDepth: Int = 3,
-        maxItems: Int = 350,
+        maxItems: Int = 180,
         onProgress: (CrawlProgress) -> Unit = {}
     ): CrawlResult = withContext(Dispatchers.IO) {
         when (server.protocol) {
@@ -76,10 +87,258 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
                 )
             }
 
+            ServerProtocol.CIRCLEFTP_API -> crawlCircleFtpApi(server, maxItems, onProgress)
             ServerProtocol.EMBY_JELLYFIN -> crawlEmbyJellyfin(server, maxItems, onProgress)
             ServerProtocol.FTP_NATIVE -> crawlNativeFtp(server, maxDepth, maxItems, onProgress)
             else -> crawlHttpIndex(server, maxDepth, maxItems, onProgress)
         }
+    }
+
+    /**
+     * Pre-flight stream resolver executed right before Media3 ExoPlayer loads a BDIX URL:
+     * 1. Normalizes raw spaces, brackets ([1080p]), and Unicode in URL path.
+     * 2. Follows HTTP redirects & checks Content-Type with a tiny `Range: bytes=0-1` probe.
+     * 3. If the target unexpectedly returns an HTML directory/page (common on some BDIX portals),
+     *    extracts the actual direct .mkv/.mp4/.m3u8 file URL inside it automatically.
+     */
+    suspend fun resolvePlayableStream(
+        rawUrl: String,
+        subtitleUrl: String? = null
+    ): ResolvedStream = withContext(Dispatchers.IO) {
+        val cleanSub = subtitleUrl?.let { BdixNetworkFactory.normalizeMediaUrl(it) }
+        val normalized = BdixNetworkFactory.normalizeMediaUrl(rawUrl)
+
+        if (normalized.startsWith("ftp://", ignoreCase = true) ||
+            normalized.startsWith("demo://", ignoreCase = true) ||
+            normalized.startsWith("http://127.0.0.1", ignoreCase = true)
+        ) {
+            return@withContext ResolvedStream(normalized, cleanSub)
+        }
+
+        // Check if URL is already an obvious direct media stream with a quick Range 0-1 probe
+        val probeResult = runCatching {
+            val req = Request.Builder()
+                .url(normalized)
+                .header("Range", "bytes=0-1")
+                .get()
+                .build()
+            streamingClient.newCall(req).execute().use { resp ->
+                val finalUrl = BdixNetworkFactory.normalizeMediaUrl(resp.request.url.toString())
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val code = resp.code
+
+                if (code in 200..299 && !contentType.contains("text/html")) {
+                    return@use ResolvedStream(finalUrl, cleanSub)
+                }
+
+                // If server returned an HTML page/directory instead of a video stream, extract the video link!
+                if (code in 200..299 && contentType.contains("text/html")) {
+                    val html = BdixServerScanner.readCappedString(resp.body, 256 * 1024)
+                    val entries = HttpDirectoryParser.parseHtmlListing(html, finalUrl)
+                    val video = entries.firstOrNull { it.isVideo }
+                    val sub = cleanSub ?: entries.firstOrNull { it.isSubtitle }?.url
+                    if (video != null) {
+                        return@use ResolvedStream(video.url, sub)
+                    }
+                    // Also check <video><source src="..."> or direct video URL regex in HTML
+                    val srcMatch = DIRECT_VIDEO_URL_REGEX.find(html)?.value
+                    if (srcMatch != null) {
+                        val abs = if (srcMatch.startsWith("http", true)) srcMatch
+                        else "${BdixNetworkFactory.originOf(finalUrl).orEmpty()}/${srcMatch.trimStart('/')}"
+                        return@use ResolvedStream(BdixNetworkFactory.normalizeMediaUrl(abs), sub)
+                    }
+                    return@use ResolvedStream(finalUrl, cleanSub, "Server returned HTML page instead of video file")
+                }
+
+                ResolvedStream(finalUrl, cleanSub, "Server responded HTTP $code")
+            }
+        }.getOrElse { err ->
+            ResolvedStream(normalized, cleanSub, err.message?.take(120))
+        }
+
+        probeResult
+    }
+
+    /**
+     * Native CircleFTP REST API (:5000/api/posts) crawler extracting Movies & TV Series
+     * with direct playable stream links, posters, years, quality, and episodes.
+     */
+    private suspend fun crawlCircleFtpApi(
+        server: BdixServerEntity,
+        maxItems: Int,
+        onProgress: (CrawlProgress) -> Unit
+    ): CrawlResult {
+        val apiBase = server.baseUrl.trimEnd('/')
+        val uploadsBase = apiBase.removeSuffix("/api") + "/uploads/"
+        val client = baseClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+
+        onProgress(
+            CrawlProgress(server.id, server.name, "Fetching CircleFTP catalog...", 1, 0)
+        )
+
+        val listUrl = "$apiBase/posts?order=desc&limit=${maxItems.coerceAtMost(120)}"
+        val postsArray = runCatching {
+            val req = Request.Builder().url(listUrl).header("Accept", "application/json").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = BdixServerScanner.readCappedString(resp.body, 2 * 1024 * 1024)
+                json.parseToJsonElement(raw).jsonObject["posts"]?.jsonArray
+            }
+        }.getOrNull() ?: return CrawlResult(emptyList(), emptyList(), 0, 0)
+
+        val mediaItems = mutableListOf<MediaItemEntity>()
+        val allEpisodes = mutableListOf<EpisodeEntity>()
+        var lastEmit = 0L
+
+        for ((index, element) in postsArray.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            if (mediaItems.size >= maxItems) break
+            val summary = element.jsonObject
+            val postId = summary["id"]?.jsonPrimitive?.content ?: continue
+
+            // Fetch full post detail if content isn't already embedded in list response
+            val postObj = if (summary["content"] != null) {
+                summary
+            } else {
+                runCatching {
+                    val dReq = Request.Builder().url("$apiBase/posts/$postId").header("Accept", "application/json").get().build()
+                    client.newCall(dReq).execute().use { dResp ->
+                        if (!dResp.isSuccessful) null
+                        else json.parseToJsonElement(BdixServerScanner.readCappedString(dResp.body, 512 * 1024)).jsonObject
+                    }
+                }.getOrNull() ?: continue
+            }
+
+            val rawTitle = postObj["title"]?.jsonPrimitive?.content
+                ?: postObj["name"]?.jsonPrimitive?.content
+                ?: continue
+            val typeStr = postObj["type"]?.jsonPrimitive?.content.orEmpty()
+            val isSeries = typeStr.equals("series", ignoreCase = true) ||
+                typeStr.equals("tv", ignoreCase = true) ||
+                postObj["content"] is JsonArray
+
+            val year = postObj["year"]?.jsonPrimitive?.content?.take(4)?.toIntOrNull()
+            val quality = postObj["quality"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            val imageRaw = postObj["image"]?.jsonPrimitive?.content
+                ?: postObj["imageSm"]?.jsonPrimitive?.content
+            val posterUrl = imageRaw?.takeIf { it.isNotBlank() }?.let { img ->
+                val full = if (img.startsWith("http", true)) img else "$uploadsBase${img.trimStart('/')}"
+                BdixNetworkFactory.normalizeMediaUrl(full)
+            }
+            val overview = postObj["metaData"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            val categories = postObj["categories"]?.jsonArray
+                ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content }
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+
+            val parsed = MediaMetadataParser.parse(rawTitle, "${categories.joinToString("/")}/$rawTitle")
+            val itemId = MediaMetadataParser.deterministicId(server.id, "circleftp", postId)
+            val resolvedGenres = categories.ifEmpty { parsed.genres }.distinct()
+                .ifEmpty { listOf("Uncategorized") }
+
+            if (isSeries) {
+                val contentArr = postObj["content"] as? JsonArray ?: continue
+                val seriesEps = mutableListOf<EpisodeEntity>()
+                contentArr.forEachIndexed { sIdx, sEl ->
+                    val epArr = sEl.jsonObject["episodes"]?.jsonArray ?: return@forEachIndexed
+                    epArr.forEachIndexed { eIdx, eEl ->
+                        val epObj = eEl.jsonObject
+                        val link = epObj["link"]?.jsonPrimitive?.content?.trim() ?: return@forEachIndexed
+                        if (link.isBlank()) return@forEachIndexed
+                        val normalizedLink = resolveCircleLink(apiBase, link)
+                        val epTitle = epObj["title"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                            ?: "Episode ${eIdx + 1}"
+                        seriesEps += EpisodeEntity(
+                            id = MediaMetadataParser.deterministicId(itemId, "s${sIdx + 1}", "e${eIdx + 1}", normalizedLink),
+                            mediaItemId = itemId,
+                            serverId = server.id,
+                            seasonNumber = sIdx + 1,
+                            episodeNumber = eIdx + 1,
+                            title = epTitle,
+                            streamUrl = normalizedLink,
+                            fileName = normalizedLink.substringAfterLast('/'),
+                            quality = quality ?: parsed.quality
+                        )
+                    }
+                }
+                if (seriesEps.isEmpty()) continue
+                allEpisodes += seriesEps
+                mediaItems += MediaItemEntity(
+                    id = itemId,
+                    serverId = server.id,
+                    serverName = server.name,
+                    title = parsed.cleanTitle.ifBlank { rawTitle },
+                    originalFileName = rawTitle,
+                    mediaType = MediaType.TV_SERIES,
+                    streamUrl = seriesEps.first().streamUrl,
+                    folderUrl = "$apiBase/posts/$postId",
+                    posterUrl = posterUrl,
+                    language = parsed.language,
+                    genres = resolvedGenres.joinToString(", "),
+                    primaryGenre = resolvedGenres.first(),
+                    releaseYear = year ?: parsed.releaseYear,
+                    imdbRating = parsed.imdbRating,
+                    imdbId = parsed.imdbId,
+                    overview = overview,
+                    quality = quality ?: parsed.quality,
+                    seasonCount = seriesEps.map { it.seasonNumber }.distinct().size,
+                    episodeCount = seriesEps.size
+                )
+            } else {
+                val contentPrim = postObj["content"] as? JsonPrimitive ?: continue
+                val link = contentPrim.content.trim()
+                if (link.isBlank()) continue
+                val normalizedLink = resolveCircleLink(apiBase, link)
+                mediaItems += MediaItemEntity(
+                    id = itemId,
+                    serverId = server.id,
+                    serverName = server.name,
+                    title = parsed.cleanTitle.ifBlank { rawTitle },
+                    originalFileName = rawTitle,
+                    mediaType = MediaType.MOVIE,
+                    streamUrl = normalizedLink,
+                    folderUrl = "$apiBase/posts/$postId",
+                    posterUrl = posterUrl,
+                    language = parsed.language,
+                    genres = resolvedGenres.joinToString(", "),
+                    primaryGenre = resolvedGenres.first(),
+                    releaseYear = year ?: parsed.releaseYear,
+                    imdbRating = parsed.imdbRating,
+                    imdbId = parsed.imdbId,
+                    overview = overview,
+                    quality = quality ?: parsed.quality
+                )
+            }
+
+            val now = System.currentTimeMillis()
+            if (now - lastEmit >= 400L) {
+                lastEmit = now
+                onProgress(
+                    CrawlProgress(server.id, server.name, rawTitle, index + 1, mediaItems.size)
+                )
+            }
+        }
+
+        onProgress(CrawlProgress(server.id, server.name, "Done", postsArray.size, mediaItems.size, isFinished = true))
+        return CrawlResult(
+            items = mediaItems.distinctBy { it.id },
+            episodes = allEpisodes.distinctBy { it.id },
+            movieCount = mediaItems.count { it.mediaType == MediaType.MOVIE },
+            seriesCount = mediaItems.count { it.mediaType == MediaType.TV_SERIES }
+        )
+    }
+
+    private fun resolveCircleLink(apiBase: String, rawLink: String): String {
+        val resolved = when {
+            rawLink.startsWith("http://", true) || rawLink.startsWith("https://", true) -> rawLink
+            rawLink.startsWith("//") -> "http:$rawLink"
+            rawLink.startsWith("/") -> "${BdixNetworkFactory.originOf(apiBase).orEmpty()}$rawLink"
+            else -> "${apiBase.removeSuffix("/api")}/$rawLink"
+        }
+        return BdixNetworkFactory.normalizeMediaUrl(resolved)
     }
 
     private suspend fun crawlHttpIndex(
@@ -89,37 +348,45 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
         onProgress: (CrawlProgress) -> Unit
     ): CrawlResult {
         val client = baseClient.newBuilder()
-            .connectTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
 
         val visited = mutableSetOf<String>()
         val queue = ArrayDeque<Pair<String, Int>>()
-        val startUrl = if (server.baseUrl.endsWith("/")) server.baseUrl else "${server.baseUrl}/"
+        val startUrl = BdixNetworkFactory.normalizeMediaUrl(
+            if (server.baseUrl.endsWith("/")) server.baseUrl else "${server.baseUrl}/"
+        )
+        val shareApiRoot = computeH5aiApiRoot(startUrl)
         queue.add(startUrl to 0)
         visited.add(startUrl)
 
         val discoveredVideos = mutableListOf<DiscoveredVideo>()
         var dirsScanned = 0
-        val maxDirsToVisit = 160
+        val maxDirsToVisit = 110
+        var lastEmit = 0L
 
         while (queue.isNotEmpty() && dirsScanned < maxDirsToVisit && discoveredVideos.size < maxItems) {
             currentCoroutineContext().ensureActive()
             val (dirUrl, depth) = queue.removeFirst()
             dirsScanned++
 
-            onProgress(
-                CrawlProgress(
-                    serverId = server.id,
-                    serverName = server.name,
-                    currentDirectory = dirUrl.removePrefix(server.baseUrl).ifBlank { "/" },
-                    directoriesScanned = dirsScanned,
-                    videosFound = discoveredVideos.size
+            val now = System.currentTimeMillis()
+            if (now - lastEmit >= 400L) {
+                lastEmit = now
+                onProgress(
+                    CrawlProgress(
+                        serverId = server.id,
+                        serverName = server.name,
+                        currentDirectory = dirUrl.removePrefix(server.baseUrl).ifBlank { "/" },
+                        directoriesScanned = dirsScanned,
+                        videosFound = discoveredVideos.size
+                    )
                 )
-            )
+            }
 
-            val entries = fetchHttpDirectoryEntries(client, server, dirUrl)
+            val entries = fetchHttpDirectoryEntries(client, server, dirUrl, shareApiRoot)
             if (entries.isEmpty()) continue
 
             val subtitles = entries.filter { it.isSubtitle }
@@ -131,7 +398,6 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
                     )
             }?.url ?: entries.firstOrNull { it.isImage }?.url
 
-            // Register video files in this directory
             for (video in entries.filter { it.isVideo }) {
                 if (discoveredVideos.size >= maxItems) break
                 val videoStem = video.name.substringBeforeLast('.').lowercase()
@@ -141,20 +407,20 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
 
                 discoveredVideos += DiscoveredVideo(
                     fileName = video.name,
-                    streamUrl = video.url,
+                    streamUrl = BdixNetworkFactory.normalizeMediaUrl(video.url),
                     folderUrl = dirUrl,
-                    subtitleUrl = matchedSub,
-                    posterUrl = video.inlinePosterUrl ?: folderPoster,
+                    subtitleUrl = matchedSub?.let { BdixNetworkFactory.normalizeMediaUrl(it) },
+                    posterUrl = (video.inlinePosterUrl ?: folderPoster)?.let { BdixNetworkFactory.normalizeMediaUrl(it) },
                     sizeBytes = video.sizeBytes,
                     inlineImdbRating = video.inlineImdbRating
                 )
             }
 
-            // Enqueue prioritized subdirectories
             if (depth < maxDepth) {
                 val subDirs = entries
                     .filter { it.isDirectory && visited.add(it.url) }
                     .sortedByDescending { directoryPriorityScore(it.name) }
+                    .take(28)
 
                 for (sub in subDirs) {
                     queue.addLast(sub.url to (depth + 1))
@@ -176,38 +442,45 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
         return result
     }
 
+    private fun computeH5aiApiRoot(startUrl: String): String {
+        val uri = runCatching { URI(startUrl) }.getOrNull() ?: return startUrl
+        val origin = "${uri.scheme}://${uri.authority}"
+        val firstSeg = uri.rawPath?.split("/")?.firstOrNull { it.isNotBlank() }
+        return if (firstSeg != null) "$origin/$firstSeg/" else "$origin/"
+    }
+
     private fun fetchHttpDirectoryEntries(
         client: OkHttpClient,
         server: BdixServerEntity,
-        dirUrl: String
+        dirUrl: String,
+        h5aiApiRoot: String
     ): List<DirectoryEntry> {
-        // 1. Try h5ai POST API when protocol is H5AI_INDEX
         if (server.protocol == ServerProtocol.H5AI_INDEX) {
             val pathOnly = runCatching { URI(dirUrl).rawPath }.getOrNull()?.ifBlank { "/" } ?: "/"
             val payload = """{"action":"get","items":{"href":"$pathOnly","what":1}}"""
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
-            val h5aiEntries = runCatching {
-                val req = Request.Builder()
-                    .url(dirUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) BDIXStream/1.0")
-                    .post(payload)
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        HttpDirectoryParser.parseH5aiJson(resp.body?.string().orEmpty(), dirUrl)
-                    } else emptyList()
-                }
-            }.getOrDefault(emptyList())
-            if (h5aiEntries.isNotEmpty()) return h5aiEntries
+
+            // Try h5ai POST on share root first (DhakaFlix requires posting to /DHAKA-FLIX-XX/), then dirUrl
+            for (endpoint in listOf(h5aiApiRoot, dirUrl).distinct()) {
+                val h5aiEntries = runCatching {
+                    val req = Request.Builder()
+                        .url(endpoint)
+                        .header("Content-Type", "application/json")
+                        .post(payload)
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val raw = BdixServerScanner.readCappedString(resp.body, 512 * 1024)
+                            HttpDirectoryParser.parseH5aiJson(raw, dirUrl)
+                        } else emptyList()
+                    }
+                }.getOrDefault(emptyList())
+                if (h5aiEntries.isNotEmpty()) return h5aiEntries
+            }
         }
 
-        // 2. Fallback to standard HTML directory listing / portal page parse
         return runCatching {
-            val req = Request.Builder()
-                .url(dirUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) BDIXStream/1.0")
-                .get()
-                .build()
+            val req = Request.Builder().url(dirUrl).get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 val contentType = resp.header("Content-Type").orEmpty()
@@ -215,7 +488,8 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
                     !contentType.contains("text", ignoreCase = true) &&
                     contentType.isNotBlank()
                 ) return emptyList()
-                HttpDirectoryParser.parseHtmlListing(resp.body?.string().orEmpty(), resp.request.url.toString())
+                val raw = BdixServerScanner.readCappedString(resp.body, 512 * 1024)
+                HttpDirectoryParser.parseHtmlListing(raw, resp.request.url.toString())
             }
         }.getOrDefault(emptyList())
     }
@@ -226,7 +500,7 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
         maxItems: Int,
         onProgress: (CrawlProgress) -> Unit
     ): CrawlResult {
-        val uri = URI(server.baseUrl.trim())
+        val uri = URI(BdixNetworkFactory.normalizeMediaUrl(server.baseUrl.trim()))
         val host = uri.host ?: return CrawlResult(emptyList(), emptyList(), 0, 0)
         val port = if (uri.port > 0) uri.port else 21
         val user = server.username?.takeIf { it.isNotBlank() } ?: "anonymous"
@@ -236,11 +510,13 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
         val ftp = FTPClient()
         val discovered = mutableListOf<DiscoveredVideo>()
         var dirsScanned = 0
+        var lastEmit = 0L
 
         try {
             ftp.connectTimeout = 6000
             ftp.defaultTimeout = 8000
             ftp.controlEncoding = "UTF-8"
+            ftp.isRemoteVerificationEnabled = false
             ftp.connect(host, port)
             if (!ftp.login(user, pass)) {
                 throw IllegalStateException("FTP login failed (${ftp.replyCode})")
@@ -252,20 +528,16 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
             val queue = ArrayDeque<Pair<String, Int>>()
             queue.add(startPath to 0)
 
-            while (queue.isNotEmpty() && dirsScanned < 140 && discovered.size < maxItems) {
+            while (queue.isNotEmpty() && dirsScanned < 100 && discovered.size < maxItems) {
                 currentCoroutineContext().ensureActive()
                 val (path, depth) = queue.removeFirst()
                 dirsScanned++
 
-                onProgress(
-                    CrawlProgress(
-                        serverId = server.id,
-                        serverName = server.name,
-                        currentDirectory = path,
-                        directoriesScanned = dirsScanned,
-                        videosFound = discovered.size
-                    )
-                )
+                val now = System.currentTimeMillis()
+                if (now - lastEmit >= 400L) {
+                    lastEmit = now
+                    onProgress(CrawlProgress(server.id, server.name, path, dirsScanned, discovered.size))
+                }
 
                 val files = runCatching { ftp.listFiles(path) }.getOrDefault(emptyArray())
                 val subtitles = files.filter { file ->
@@ -307,16 +579,7 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
         }
 
         val result = buildCatalogFromVideos(server, discovered)
-        onProgress(
-            CrawlProgress(
-                serverId = server.id,
-                serverName = server.name,
-                currentDirectory = "Done",
-                directoriesScanned = dirsScanned,
-                videosFound = result.items.size,
-                isFinished = true
-            )
-        )
+        onProgress(CrawlProgress(server.id, server.name, "Done", dirsScanned, result.items.size, isFinished = true))
         return result
     }
 
@@ -330,12 +593,11 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
             .readTimeout(12, TimeUnit.SECONDS)
             .build()
         val cleanBase = server.baseUrl.trimEnd('/')
-        val authHeader = """MediaBrowser Client="BDIXStream", Device="Android", DeviceId="bdixstream-android", Version="1.0.0""""
+        val authHeader = """MediaBrowser Client="BDIXStream", Device="Android", DeviceId="bdixstream-android", Version="1.1.0""""
 
         var token = server.apiToken
         var userId = server.embyUserId
 
-        // Attempt authentication if credentials exist or discover public guest user
         if (token.isNullOrBlank() || userId.isNullOrBlank()) {
             val authInfo = authenticateEmby(client, cleanBase, authHeader, server.username, server.password)
             token = authInfo?.first
@@ -351,21 +613,13 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
                     directoriesScanned = 1,
                     videosFound = 0,
                     isFinished = true,
-                    errorMessage = "Provide Emby/Jellyfin username & password in server settings"
+                    errorMessage = "Provide Emby/Jellyfin username & password in Settings"
                 )
             )
             return CrawlResult(emptyList(), emptyList(), 0, 0)
         }
 
-        onProgress(
-            CrawlProgress(
-                serverId = server.id,
-                serverName = server.name,
-                currentDirectory = "Fetching Movies & TV Series...",
-                directoriesScanned = 1,
-                videosFound = 0
-            )
-        )
+        onProgress(CrawlProgress(server.id, server.name, "Fetching Emby/Jellyfin library...", 1, 0))
 
         val itemsUrl = "$cleanBase/Users/$userId/Items?IncludeItemTypes=Movie,Series&Recursive=true" +
             "&Fields=Overview,Genres,CommunityRating,ProductionYear,ProviderIds,Path,RunTimeTicks,MediaSources" +
@@ -383,7 +637,8 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
 
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return CrawlResult(emptyList(), emptyList(), 0, 0)
-            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            val raw = BdixServerScanner.readCappedString(resp.body, 3 * 1024 * 1024)
+            val root = json.parseToJsonElement(raw).jsonObject
             val arr = root["Items"]?.jsonArray ?: return CrawlResult(emptyList(), emptyList(), 0, 0)
 
             for (el in arr) {
@@ -405,8 +660,8 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
 
                 val parsedHints = MediaMetadataParser.parse(name, path, rating)
                 val tokenQuery = if (!token.isNullOrBlank()) "&api_key=$token" else ""
-                val posterUrl = "$cleanBase/Items/$embyId/Images/Primary?maxWidth=480$tokenQuery"
-                val backdropUrl = "$cleanBase/Items/$embyId/Images/Backdrop?maxWidth=960$tokenQuery"
+                val posterUrl = "$cleanBase/Items/$embyId/Images/Primary?maxWidth=340$tokenQuery"
+                val backdropUrl = "$cleanBase/Items/$embyId/Images/Backdrop?maxWidth=720$tokenQuery"
                 val streamUrl = "$cleanBase/Videos/$embyId/stream?static=true$tokenQuery"
                 val itemId = MediaMetadataParser.deterministicId(server.id, embyId)
 
@@ -449,17 +704,7 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
             }
         }
 
-        onProgress(
-            CrawlProgress(
-                serverId = server.id,
-                serverName = server.name,
-                currentDirectory = "Done",
-                directoriesScanned = 1,
-                videosFound = mediaItems.size,
-                isFinished = true
-            )
-        )
-
+        onProgress(CrawlProgress(server.id, server.name, "Done", 1, mediaItems.size, isFinished = true))
         return CrawlResult(
             items = mediaItems,
             episodes = episodes,
@@ -475,7 +720,6 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
         username: String?,
         password: String?
     ): Pair<String, String>? {
-        // 1. If username provided, authenticate by name
         if (!username.isNullOrBlank()) {
             val payload = """{"Username":"$username","Pw":"${password.orEmpty()}"}"""
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -487,7 +731,7 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return null
-                    val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                    val obj = json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 64 * 1024)).jsonObject
                     val tok = obj["AccessToken"]?.jsonPrimitive?.content ?: return null
                     val uid = obj["User"]?.jsonObject?.get("Id")?.jsonPrimitive?.content ?: return null
                     tok to uid
@@ -496,7 +740,6 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
             if (res != null) return res
         }
 
-        // 2. Try public passwordless user (common on BDIX Emby servers)
         return runCatching {
             val req = Request.Builder()
                 .url("$cleanBase/Users/Public")
@@ -505,7 +748,7 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
-                val users = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
+                val users = json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 64 * 1024)).jsonArray
                 val guest = users.firstOrNull {
                     it.jsonObject["HasPassword"]?.jsonPrimitive?.content == "false"
                 }?.jsonObject ?: users.firstOrNull()?.jsonObject ?: return null
@@ -519,7 +762,7 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
                     .build()
                 client.newCall(loginReq).execute().use { loginResp ->
                     if (!loginResp.isSuccessful) return null
-                    val obj = json.parseToJsonElement(loginResp.body?.string().orEmpty()).jsonObject
+                    val obj = json.parseToJsonElement(BdixServerScanner.readCappedString(loginResp.body, 64 * 1024)).jsonObject
                     val tok = obj["AccessToken"]?.jsonPrimitive?.content ?: return null
                     val uid = obj["User"]?.jsonObject?.get("Id")?.jsonPrimitive?.content ?: return null
                     tok to uid
@@ -539,7 +782,7 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
         serverId: String
     ): List<EpisodeEntity> {
         return runCatching {
-            val url = "$cleanBase/Shows/$seriesEmbyId/Episodes?UserId=$userId&Fields=Path&Limit=200"
+            val url = "$cleanBase/Shows/$seriesEmbyId/Episodes?UserId=$userId&Fields=Path&Limit=150"
             val req = Request.Builder()
                 .url(url)
                 .header("X-Emby-Authorization", authHeader)
@@ -549,7 +792,7 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
             val tokenQuery = if (!token.isNullOrBlank()) "&api_key=$token" else ""
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
-                val arr = json.parseToJsonElement(resp.body?.string().orEmpty())
+                val arr = json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 512 * 1024))
                     .jsonObject["Items"]?.jsonArray ?: return emptyList()
                 arr.mapIndexedNotNull { idx, el ->
                     val obj = el.jsonObject
@@ -733,4 +976,11 @@ class BdixMediaCrawler(private val baseClient: OkHttpClient) {
         val sizeBytes: Long?,
         val inlineImdbRating: Double?
     )
+
+    companion object {
+        private val DIRECT_VIDEO_URL_REGEX = Regex(
+            """(?:https?://[^\s"'<>]+|/[^\s"'<>]+)\.(?:mp4|mkv|m3u8|webm|avi|mov)(?:\?[^\s"'<>]*)?""",
+            RegexOption.IGNORE_CASE
+        )
+    }
 }

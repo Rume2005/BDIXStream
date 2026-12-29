@@ -1,5 +1,6 @@
 package com.bdixstream.app.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,78 +19,197 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.bdixstream.app.data.local.MediaItemEntity
 import com.bdixstream.app.data.model.MediaType
 import com.bdixstream.app.ui.theme.BdixColors
 import java.util.Locale
 import kotlin.math.abs
 
+// Pre-allocated static shapes and gradients to avoid per-card allocations during scrolling
+private val PosterCardShape = RoundedCornerShape(12.dp)
+private val BadgeShape6 = RoundedCornerShape(6.dp)
+private val BadgeShape4 = RoundedCornerShape(4.dp)
+private val PosterVignetteBrush = Brush.verticalGradient(
+    listOf(Color.Transparent, Color(0xD9000000))
+)
+private val PlaceholderPalettes = listOf(
+    Color(0xFF1A2438),
+    Color(0xFF2B1938),
+    Color(0xFF132A3A),
+    Color(0xFF341820),
+    Color(0xFF183028)
+)
+
+/**
+ * Shared top app bar with screen branding/title, optional connected server ping chip,
+ * and persistent Cast button in the top-right corner.
+ */
+@Composable
+fun BdixTopBar(
+    title: String,
+    isBrandTitle: Boolean = false,
+    serverPillText: String? = null,
+    isServerOnline: Boolean = false,
+    isCastConnected: Boolean = false,
+    onServerPillClick: (() -> Unit)? = null,
+    onCastClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(BdixColors.Background)
+            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp)
+    ) {
+        if (isBrandTitle) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "BDIX",
+                    color = BdixColors.Crimson,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.8.sp
+                )
+                Text(
+                    text = "Stream",
+                    color = BdixColors.TextPrimary,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else {
+            Text(
+                text = title,
+                color = BdixColors.TextPrimary,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        if (!serverPillText.isNullOrBlank()) {
+            Surface(
+                color = BdixColors.SurfaceElevated,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .border(0.75.dp, BdixColors.SurfaceBorder, RoundedCornerShape(20.dp))
+                    .then(if (onServerPillClick != null) Modifier.clickable(onClick = onServerPillClick) else Modifier)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    StatusDot(color = if (isServerOnline) BdixColors.Emerald else BdixColors.Amber)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = serverPillText,
+                        color = BdixColors.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+        }
+
+        // Top-right Cast button
+        IconButton(onClick = onCastClick) {
+            Icon(
+                imageVector = if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
+                contentDescription = "Cast to TV",
+                tint = if (isCastConnected) BdixColors.Emerald else BdixColors.TextPrimary,
+                modifier = Modifier.size(23.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Ultra-lightweight, low-RAM poster card using Coil AsyncImage (no SubcomposeAsyncImage!)
+ * with fixed thumbnail decoding size (260x390 RGB_565) for buttery 60fps grid scrolling.
+ */
 @Composable
 fun MediaPosterCard(
     item: MediaItemEntity,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val imageRequest = remember(item.posterUrl) {
+        item.posterUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .size(260, 390)
+                .precision(Precision.INEXACT)
+                .bitmapConfig(Bitmap.Config.RGB_565)
+                .crossfade(false)
+                .build()
+        }
+    }
+
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(PosterCardShape)
             .clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(BdixColors.SurfaceElevated)
-                .border(0.75.dp, BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
+                .clip(PosterCardShape)
+                .background(PlaceholderPalettes[abs(item.title.hashCode()) % PlaceholderPalettes.size])
+                .border(0.75.dp, BdixColors.SurfaceBorder, PosterCardShape)
         ) {
-            if (!item.posterUrl.isNullOrBlank()) {
-                SubcomposeAsyncImage(
-                    model = item.posterUrl,
+            // Lightweight fallback text/icon underneath (zero extra subcomposition cost)
+            GeneratedPosterPlaceholder(item)
+
+            if (imageRequest != null) {
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                    error = { GeneratedPosterPlaceholder(item) },
-                    loading = { GeneratedPosterPlaceholder(item) }
+                    modifier = Modifier.fillMaxSize()
                 )
-            } else {
-                GeneratedPosterPlaceholder(item)
             }
 
-            // Bottom subtle vignette for readability
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .height(52.dp)
                     .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
-                        )
-                    )
+                    .background(PosterVignetteBrush)
             )
 
-            // Top-left IMDb Rating Gold Badge
             if (item.imdbRating != null) {
                 ImdbRatingBadge(
                     rating = item.imdbRating,
@@ -99,11 +219,10 @@ fun MediaPosterCard(
                 )
             }
 
-            // Top-right Quality Pill (4K / 1080p / 720p)
             if (!item.quality.isNullOrBlank()) {
                 Surface(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0xB8000000),
+                    shape = BadgeShape6,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
@@ -118,7 +237,6 @@ fun MediaPosterCard(
                 }
             }
 
-            // Bottom-left Type badge (TV / Movie) + Language
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -127,15 +245,11 @@ fun MediaPosterCard(
                     .padding(6.dp)
             ) {
                 Surface(
-                    color = if (item.mediaType == MediaType.TV_SERIES) {
-                        BdixColors.SkyBlue.copy(alpha = 0.88f)
-                    } else {
-                        BdixColors.Crimson.copy(alpha = 0.88f)
-                    },
-                    shape = RoundedCornerShape(4.dp)
+                    color = if (item.mediaType == MediaType.TV_SERIES) BdixColors.SkyBlue else BdixColors.Crimson,
+                    shape = BadgeShape4
                 ) {
                     Text(
-                        text = if (item.mediaType == MediaType.TV_SERIES) "SERIES" else "MOVIE",
+                        text = if (item.mediaType == MediaType.TV_SERIES) "TV" else "MOVIE",
                         color = if (item.mediaType == MediaType.TV_SERIES) Color(0xFF07111F) else Color.White,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -144,10 +258,7 @@ fun MediaPosterCard(
                 }
 
                 if (item.language != "Unknown") {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
+                    Surface(color = Color(0xA6000000), shape = BadgeShape4) {
                         Text(
                             text = item.language,
                             color = Color(0xFFE2E8F0),
@@ -160,12 +271,11 @@ fun MediaPosterCard(
                 }
             }
 
-            // Watch progress strip if started
             if (item.watchProgressFraction > 0.01f) {
                 LinearProgressIndicator(
                     progress = { item.watchProgressFraction },
                     color = BdixColors.Crimson,
-                    trackColor = Color.White.copy(alpha = 0.25f),
+                    trackColor = Color(0x40FFFFFF),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
@@ -174,7 +284,7 @@ fun MediaPosterCard(
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(5.dp))
 
         Text(
             text = item.title,
@@ -185,16 +295,16 @@ fun MediaPosterCard(
             overflow = TextOverflow.Ellipsis
         )
 
-        val metaLine = buildList {
-            item.releaseYear?.let { add(it.toString()) }
-            if (item.primaryGenre != "Uncategorized") add(item.primaryGenre)
-            if (item.mediaType == MediaType.TV_SERIES && item.seasonCount > 0) {
-                add("${item.seasonCount}S")
-            }
-        }.joinToString(" • ")
+        val metaLine = remember(item.releaseYear, item.primaryGenre, item.seasonCount, item.serverName) {
+            buildList {
+                item.releaseYear?.let { add(it.toString()) }
+                if (item.primaryGenre != "Uncategorized") add(item.primaryGenre)
+                if (item.mediaType == MediaType.TV_SERIES && item.seasonCount > 0) add("${item.seasonCount}S")
+            }.joinToString(" • ").ifBlank { item.serverName }
+        }
 
         Text(
-            text = metaLine.ifBlank { item.serverName },
+            text = metaLine,
             color = BdixColors.TextSecondary,
             fontSize = 11.sp,
             maxLines = 1,
@@ -205,27 +315,19 @@ fun MediaPosterCard(
 
 @Composable
 fun GeneratedPosterPlaceholder(item: MediaItemEntity) {
-    val palettes = listOf(
-        listOf(Color(0xFF1E293B), Color(0xFF0F172A)),
-        listOf(Color(0xFF311B3F), Color(0xFF140D20)),
-        listOf(Color(0xFF132F3F), Color(0xFF0B1622)),
-        listOf(Color(0xFF3B1A22), Color(0xFF140B10)),
-        listOf(Color(0xFF1C352D), Color(0xFF0C1814))
-    )
-    val palette = palettes[abs(item.title.hashCode()) % palettes.size]
-
+    val bgColor = PlaceholderPalettes[abs(item.title.hashCode()) % PlaceholderPalettes.size]
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(palette))
+            .background(bgColor)
             .padding(10.dp)
     ) {
         Icon(
             imageVector = if (item.mediaType == MediaType.TV_SERIES) Icons.Default.Tv else Icons.Default.Movie,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.14f),
+            tint = Color(0x22FFFFFF),
             modifier = Modifier
-                .size(54.dp)
+                .size(48.dp)
                 .align(Alignment.Center)
         )
         Column(
@@ -236,17 +338,17 @@ fun GeneratedPosterPlaceholder(item: MediaItemEntity) {
         ) {
             Text(
                 text = item.title,
-                color = Color.White.copy(alpha = 0.92f),
-                fontSize = 13.sp,
+                color = Color(0xEBFFFFFF),
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
             if (item.releaseYear != null) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
                     text = item.releaseYear.toString(),
-                    color = BdixColors.ImdbGold.copy(alpha = 0.85f),
+                    color = BdixColors.ImdbGold,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -263,8 +365,8 @@ fun ImdbRatingBadge(
 ) {
     Surface(
         color = Color(0xE6111622),
-        shape = RoundedCornerShape(6.dp),
-        modifier = modifier.border(0.75.dp, BdixColors.ImdbGold.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+        shape = BadgeShape6,
+        modifier = modifier.border(0.75.dp, Color(0x8CF5C518), BadgeShape6)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -299,12 +401,12 @@ fun SectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = 16.dp, vertical = 2.dp)
     ) {
         Text(
             text = title,
             color = BdixColors.TextPrimary,
-            fontSize = 17.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.Bold
         )
         if (actionLabel != null && onActionClick != null) {

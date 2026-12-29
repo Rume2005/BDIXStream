@@ -1,10 +1,12 @@
 package com.bdixstream.app.data.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
 enum class ServerProtocol(val displayName: String) {
     H5AI_INDEX("h5ai Index"),
+    CIRCLEFTP_API("CircleFTP API"),
     HTTP_DIRECTORY("HTTP Directory"),
     EMBY_JELLYFIN("Emby / Jellyfin"),
     FTP_NATIVE("Native FTP"),
@@ -41,6 +43,7 @@ enum class SortOption(val label: String, val shortLabel: String) {
     RECENTLY_ADDED("Recently Synced", "Recent")
 }
 
+@Immutable
 data class LibraryFilter(
     val mediaType: MediaType? = null,
     val selectedLanguages: Set<String> = emptySet(),
@@ -65,6 +68,7 @@ data class LibraryFilter(
         ).count { it }
 }
 
+@Immutable
 data class NetworkDiagnostics(
     val connectionType: String = "Checking...",
     val localIp: String = "—",
@@ -77,6 +81,7 @@ data class NetworkDiagnostics(
     val checkedAt: Long = 0L
 )
 
+@Immutable
 data class CrawlProgress(
     val serverId: String,
     val serverName: String,
@@ -87,6 +92,7 @@ data class CrawlProgress(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class EnrichProgress(
     val processed: Int,
     val total: Int,
@@ -94,14 +100,17 @@ data class EnrichProgress(
     val isFinished: Boolean = false
 )
 
+@Immutable
 data class AppSettings(
     val omdbApiKey: String = "",
     val tmdbApiKey: String = "",
     val enableTvMazeEnrichment: Boolean = true,
     val enableDemoServer: Boolean = true,
-    val probeTimeoutMs: Int = 2800,
+    val autoConnectLowestLatency: Boolean = true,
+    val activeServerId: String = "",
+    val probeTimeoutMs: Int = 2200,
     val maxCrawlDepth: Int = 3,
-    val maxItemsPerServer: Int = 350,
+    val maxItemsPerServer: Int = 180,
     val preferExternalPlayer: Boolean = false,
     val defaultPlaybackSpeed: Float = 1.0f
 )
