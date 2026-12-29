@@ -1,0 +1,2 @@
+-keep class com.bdixstream.app.data.model.** { *; }
+-keepattributes *Annotation*, Signature

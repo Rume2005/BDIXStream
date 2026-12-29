@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- BDIX FTP/HTTP servers in Bangladesh commonly operate on local/ISP cleartext HTTP IPs (e.g., 172.16.x.x, 10.x.x.x, 103.x.x.x) -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
