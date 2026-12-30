@@ -154,7 +154,7 @@ class BdixMediaCrawler(
     }
 
     /**
-     * Fetches a live paginated batch of CircleFTP Movies or TV Series across categories for infinite scrolling.
+     * Fetches a live paginated batch of CircleFTP Movies, TV Series, or TV Shows across categories for infinite scrolling.
      */
     suspend fun fetchCircleFtpPageBatch(
         server: BdixServerEntity,
@@ -169,10 +169,10 @@ class BdixMediaCrawler(
             .readTimeout(12, TimeUnit.SECONDS)
             .build()
 
-        val categories = if (mediaType == MediaType.MOVIE) {
-            CircleFtpApi.DEFAULT_MOVIE_CATEGORIES.filter { it.id != 80 }
-        } else {
-            CircleFtpApi.DEFAULT_SERIES_CATEGORIES
+        val categories = when (mediaType) {
+            MediaType.MOVIE -> CircleFtpApi.DEFAULT_MOVIE_CATEGORIES.filter { it.id != 80 }
+            MediaType.TV_SERIES -> CircleFtpApi.DEFAULT_SERIES_CATEGORIES
+            MediaType.TV_SHOW -> CircleFtpApi.DEFAULT_TV_SHOW_CATEGORIES
         }
 
         val sem = Semaphore(4)
@@ -212,17 +212,14 @@ class BdixMediaCrawler(
     }
 
     /**
-     * Real-time CircleFTP post detail fetch (`GET /api/posts/{id}`):
-     * Loads fresh direct stream links for movies OR complete Season/Episode list for TV Series.
+     * Real-time CircleFTP post detail fetch (`GET /api/posts/{id}` OR live search lookup for preloaded titles):
+     * Loads fresh direct stream links for Movies OR complete Season/Episode lists for TV Series & TV Shows
+     * straight from `http://new.circleftp.net/`.
      */
     suspend fun fetchCircleFtpPostDetail(
         server: BdixServerEntity,
         item: MediaItemEntity
     ): PostDetailResult? = withContext(Dispatchers.IO) {
-        val postId = item.remotePostId
-            ?: item.folderUrl.substringAfter("/posts/", "").substringBefore("?").takeIf { it.isNotBlank() }
-            ?: return@withContext null
-
         val apiBase = server.baseUrl.trimEnd('/')
         val uploadsBase = CircleFtpApi.uploadsBaseFromApi(apiBase)
         val client = baseClient.newBuilder()
@@ -230,16 +227,56 @@ class BdixMediaCrawler(
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
 
+        var postId = item.remotePostId
+            ?: item.folderUrl.substringAfter("/posts/", "").substringBefore("?").takeIf { it.isNotBlank() }
+
+        // If this is a preloaded title (no remotePostId yet), look up its exact live post on http://new.circleftp.net/!
+        if (postId == null) {
+            postId = findLiveCirclePostId(client, apiBase, item.title, item.releaseYear, item.mediaType)
+                ?: return@withContext null
+        }
+
         val raw = fetchCircleJson(client, "$apiBase/posts/$postId", 1024 * 1024) ?: return@withContext null
         runCatching {
             val postObj = with(CircleFtpApi) { json.parseToJsonElement(raw).asObj() } ?: return@runCatching null
-            CircleFtpApi.parsePostDetail(server, apiBase, uploadsBase, item, postObj)
+            CircleFtpApi.parsePostDetail(server, apiBase, uploadsBase, item.copy(remotePostId = postId), postObj)
         }.getOrNull()
+    }
+
+    private fun findLiveCirclePostId(
+        client: OkHttpClient,
+        apiBase: String,
+        title: String,
+        year: Int?,
+        mediaType: MediaType
+    ): String? {
+        val searchCandidates = buildList {
+            add(title.trim())
+            val beforeColon = title.substringBefore(":").trim()
+            if (beforeColon.length >= 3 && !beforeColon.equals(title.trim(), true)) add(beforeColon)
+            val beforeDash = title.substringBefore(" - ").trim()
+            if (beforeDash.length >= 3 && !beforeDash.equals(title.trim(), true)) add(beforeDash)
+            val noThe = title.trim().removePrefix("The ").removePrefix("the ").trim()
+            if (noThe.length >= 3 && !noThe.equals(title.trim(), true)) add(noThe)
+        }.distinct()
+
+        for (q in searchCandidates) {
+            val encoded = URLEncoder.encode(q, "UTF-8")
+            val raw = fetchCircleJson(client, "$apiBase/posts?searchTerm=$encoded&order=desc&limit=25", 1536 * 1024)
+                ?: continue
+            val posts = CircleFtpApi.parsePostsPage(raw).posts
+            if (posts.isEmpty()) continue
+            val best = CircleFtpApi.findBestMatchingPost(posts, title, year, mediaType) ?: continue
+            val id = with(CircleFtpApi) { best.str("id", "_id") }
+            if (!id.isNullOrBlank()) return id
+        }
+        return null
     }
 
     /**
      * Resolves a stream URL in real time right before Media3 ExoPlayer plays it:
-     * 1. If the URL is a CircleFTP `/api/posts/{id}` placeholder, resolves the live direct video URL first.
+     * 1. If the URL is a preloaded `circleftp://resolve?...` link or CircleFTP `/api/posts/{id}` link,
+     *    resolves the live direct video URL straight from `http://new.circleftp.net:5000/api`!
      * 2. Normalizes spaces/brackets (`[1080p]`) without double-encoding.
      * 3. Computes CircleFTP Direct IP fallback (`ftpX/indexX.circleftp.net` -> `15.1.x.x`) and verifies
      *    stream reachability via a fast `Range: bytes=0-1` probe, auto-failing over to Direct IP if DNS/HTTP fails.
@@ -252,9 +289,39 @@ class BdixMediaCrawler(
         existingSubtitles: List<ExternalTrack> = emptyList(),
         existingAudioTracks: List<ExternalTrack> = emptyList()
     ): ResolvedStream = withContext(Dispatchers.IO) {
-        var candidateUrl = BdixNetworkFactory.normalizeMediaUrl(rawUrl)
+        var candidateUrl = rawUrl.trim()
 
-        // Step 1: If this is a CircleFTP post API link (not yet resolved to direct video link), resolve it live!
+        // Step 1A: Preloaded title resolver (`circleftp://resolve?q=...`) -> search live CircleFTP & resolve stream!
+        if (CircleFtpApi.isCircleResolveUrl(candidateUrl)) {
+            val query = CircleFtpApi.parseCircleResolveUrl(candidateUrl)
+            if (query != null) {
+                val client = baseClient.newBuilder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(9, TimeUnit.SECONDS)
+                    .build()
+                val postId = findLiveCirclePostId(
+                    client = client,
+                    apiBase = BdixServerRegistry.CIRCLEFTP_API_URL,
+                    title = query.title,
+                    year = query.year,
+                    mediaType = query.mediaType
+                )
+                if (postId != null) {
+                    candidateUrl = "${BdixServerRegistry.CIRCLEFTP_API_URL}/posts/$postId"
+                } else {
+                    return@withContext ResolvedStream(
+                        playableUrl = candidateUrl,
+                        subtitleTracks = existingSubtitles,
+                        audioTracks = existingAudioTracks,
+                        diagnosticNote = "\"${query.title}\" was not found on CircleFTP right now. Try searching live on CircleFTP or ensure you are on BDIX Wi-Fi."
+                    )
+                }
+            }
+        }
+
+        candidateUrl = BdixNetworkFactory.normalizeMediaUrl(candidateUrl)
+
+        // Step 1B: If this is a CircleFTP post API link (not yet resolved to direct video link), resolve it live!
         if (candidateUrl.contains("/api/posts/", ignoreCase = true)) {
             val liveDirect = resolveDirectLinkFromCirclePostUrl(candidateUrl)
             if (liveDirect != null) {
@@ -535,14 +602,18 @@ class BdixMediaCrawler(
         }
 
         val dynamicCats = categoriesRaw?.let { CircleFtpApi.parseCategories(it) }.orEmpty()
-        val allCategories = (CircleFtpApi.DEFAULT_MOVIE_CATEGORIES + CircleFtpApi.DEFAULT_SERIES_CATEGORIES + dynamicCats)
-            .distinctBy { it.id }
+        val allCategories = (
+            CircleFtpApi.DEFAULT_MOVIE_CATEGORIES +
+                CircleFtpApi.DEFAULT_SERIES_CATEGORIES +
+                CircleFtpApi.DEFAULT_TV_SHOW_CATEGORIES +
+                dynamicCats
+            ).distinctBy { it.id }
 
         onProgress(
             CrawlProgress(
                 server.id,
                 server.name,
-                "Loading ${allCategories.size} CircleFTP Movie & TV Series categories...",
+                "Loading ${allCategories.size} CircleFTP Movies, Series & TV Shows...",
                 2,
                 collected.size
             )

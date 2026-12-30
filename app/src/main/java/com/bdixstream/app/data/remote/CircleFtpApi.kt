@@ -68,17 +68,27 @@ object CircleFtpApi {
     )
 
     /**
-     * Verified CircleFTP TV Series & Shows categories from `http://new.circleftp.net/`.
+     * Verified CircleFTP scripted TV Series & Anime categories from `http://new.circleftp.net/`.
      */
     val DEFAULT_SERIES_CATEGORIES: List<CircleFtpCategorySpec> = listOf(
         CircleFtpCategorySpec(9, "English & Foreign TV Series", MediaType.TV_SERIES, languageHint = "English"),
         CircleFtpCategorySpec(22, "Dubbed TV Series", MediaType.TV_SERIES, languageHint = "Dual Audio"),
-        CircleFtpCategorySpec(21, "Anime Series", MediaType.TV_SERIES, languageHint = "Japanese", genreHint = "Anime"),
-        CircleFtpCategorySpec(5, "Hindi TV Serials", MediaType.TV_SERIES, languageHint = "Hindi", genreHint = "Drama"),
-        CircleFtpCategorySpec(238, "Indian TV Show", MediaType.TV_SERIES, languageHint = "Hindi", genreHint = "Drama"),
-        CircleFtpCategorySpec(15, "WWE", MediaType.TV_SERIES, languageHint = "English", genreHint = "Sport"),
-        CircleFtpCategorySpec(251, "Award Shows", MediaType.TV_SERIES, languageHint = "English", genreHint = "Drama")
+        CircleFtpCategorySpec(21, "Anime Series", MediaType.TV_SERIES, languageHint = "Japanese", genreHint = "Anime")
     )
+
+    /**
+     * Verified CircleFTP TV Shows categories (Indian TV Shows, Hindi Serials, WWE, Award Shows).
+     */
+    val DEFAULT_TV_SHOW_CATEGORIES: List<CircleFtpCategorySpec> = listOf(
+        CircleFtpCategorySpec(238, "Indian TV Show", MediaType.TV_SHOW, languageHint = "Hindi", genreHint = "Reality"),
+        CircleFtpCategorySpec(5, "Hindi TV Serials", MediaType.TV_SHOW, languageHint = "Hindi", genreHint = "Drama"),
+        CircleFtpCategorySpec(15, "WWE", MediaType.TV_SHOW, languageHint = "English", genreHint = "Sport"),
+        CircleFtpCategorySpec(251, "Award Shows", MediaType.TV_SHOW, languageHint = "English", genreHint = "Variety")
+    )
+
+    val TV_SHOW_CATEGORY_IDS: Set<Int> = setOf(238, 5, 15, 251)
+
+    const val RESOLVE_SCHEME_PREFIX = "circleftp://resolve?"
 
     private val NON_VIDEO_CATEGORY_KEYWORDS = listOf(
         "software", "game", "pc game", "android", "app", "tutorial", "ebook", "book",
@@ -86,14 +96,14 @@ object CircleFtpApi {
     )
 
     /**
-     * Verified CircleFTP domain -> BDIX direct IP map.
-     * Used as automatic fallback whenever a local ISP DNS fails to resolve `ftpX.circleftp.net` or `indexX.circleftp.net`.
+     * Verified CircleFTP domain -> BDIX direct IP fallback map.
+     * Live DNS is always attempted first; direct IP is only used if ISP DNS fails.
      */
     private val HOST_TO_IP_MAP: Map<String, String> = mapOf(
         "new.circleftp.net" to "15.1.1.50",
         "index.circleftp.net" to "15.1.4.2",
         "index1.circleftp.net" to "15.1.4.9",
-        "index2.circleftp.net" to "15.1.4.5",
+        "index2.circleftp.net" to "15.1.4.4",
         "ftp3.circleftp.net" to "15.1.4.7",
         "ftp4.circleftp.net" to "15.1.1.5",
         "ftp5.circleftp.net" to "15.1.1.15",
@@ -114,6 +124,116 @@ object CircleFtpApi {
     private val ANY_INT_REGEX = Regex("""(\d+)""")
     private val YEAR_REGEX = Regex("""(19[5-9]\d|20[0-3]\d)""")
     private val RUNTIME_H_M_REGEX = Regex("""(?i)(?:(\d+)\s*h(?:r|rs|our|ours)?)?\s*(?:(\d+)\s*m(?:in|ins|inute|inutes)?)?""")
+    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
+
+    data class CircleResolveQuery(
+        val title: String,
+        val year: Int?,
+        val mediaType: MediaType
+    )
+
+    fun buildCircleResolveUrl(title: String, year: Int?, mediaType: MediaType): String {
+        val q = java.net.URLEncoder.encode(title.trim(), "UTF-8")
+        val y = year?.toString().orEmpty()
+        return "${RESOLVE_SCHEME_PREFIX}q=$q&y=$y&t=${mediaType.name}"
+    }
+
+    fun isCircleResolveUrl(url: String): Boolean =
+        url.startsWith(RESOLVE_SCHEME_PREFIX, ignoreCase = true)
+
+    fun parseCircleResolveUrl(url: String): CircleResolveQuery? {
+        if (!isCircleResolveUrl(url)) return null
+        val query = url.substringAfter('?', "")
+        if (query.isBlank()) return null
+        val params = query.split('&').mapNotNull { part ->
+            val idx = part.indexOf('=')
+            if (idx <= 0) null
+            else part.substring(0, idx) to runCatching { URLDecoder.decode(part.substring(idx + 1), "UTF-8") }.getOrDefault("")
+        }.toMap()
+        val title = params["q"]?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val year = params["y"]?.toIntOrNull()
+        val mediaType = params["t"]?.let { runCatching { MediaType.valueOf(it) }.getOrNull() } ?: MediaType.MOVIE
+        return CircleResolveQuery(title, year, mediaType)
+    }
+
+    fun normalizeMatchKey(text: String): String =
+        NON_ALNUM_REGEX.replace(text.lowercase(), " ").trim()
+
+    /**
+     * Picks the best real CircleFTP post from a `/api/posts?searchTerm=...` response matching
+     * a preloaded title, release year, and media type (Movie vs TV Series / TV Show).
+     */
+    fun findBestMatchingPost(
+        posts: List<JsonObject>,
+        targetTitle: String,
+        targetYear: Int?,
+        targetType: MediaType
+    ): JsonObject? {
+        val wantNorm = normalizeMatchKey(targetTitle)
+        val wantTokens = wantNorm.split(" ").filter { it.length >= 2 }.toSet()
+        if (wantNorm.isBlank()) return null
+
+        var bestPost: JsonObject? = null
+        var bestScore = Int.MIN_VALUE
+
+        for (raw in posts) {
+            val obj = unwrapPostObject(raw)
+            val typeStr = obj.str("type").orEmpty().lowercase()
+            if (typeStr in setOf("singlefile", "multifile", "software", "game", "games", "app")) continue
+
+            val postTitle = obj.str("name", "title") ?: continue
+            val fullTitle = obj.str("title", "name").orEmpty()
+            val normName = normalizeMatchKey(postTitle)
+            val normFull = normalizeMatchKey(fullTitle)
+
+            var score = 0
+            // Media type affinity
+            val isSeriesPost = typeStr == "series" || typeStr == "tv" || obj["content"] is JsonArray
+            when (targetType) {
+                MediaType.MOVIE -> score += if (!isSeriesPost) 35 else -25
+                MediaType.TV_SERIES -> score += if (isSeriesPost) 35 else -15
+                MediaType.TV_SHOW -> score += if (isSeriesPost) 25 else 10 // TV Shows on CircleFTP can be series or singleVideo specials (WWE/Awards)
+            }
+
+            // Title matching score
+            when {
+                normName == wantNorm || normFull == wantNorm -> score += 100
+                normFull.startsWith(wantNorm) || normName.startsWith(wantNorm) -> score += 75
+                normFull.contains(wantNorm) || normName.contains(wantNorm) -> score += 55
+                else -> {
+                    val candTokens = (normName + " " + normFull).split(" ").filter { it.length >= 2 }.toSet()
+                    val overlap = wantTokens.count { it in candTokens }
+                    if (wantTokens.isNotEmpty() && overlap > 0) {
+                        score += (overlap * 50) / wantTokens.size
+                    } else {
+                        score -= 60
+                    }
+                }
+            }
+
+            // Year affinity
+            if (targetYear != null) {
+                val postYear = obj.str("year")?.let { YEAR_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+                    ?: YEAR_REGEX.find(fullTitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (postYear != null) {
+                    val diff = kotlin.math.abs(postYear - targetYear)
+                    score += when {
+                        diff == 0 -> 25
+                        diff == 1 -> 12
+                        diff <= 3 -> 0
+                        else -> -15
+                    }
+                }
+            }
+
+            if (score > bestScore) {
+                bestScore = score
+                bestPost = obj
+            }
+        }
+
+        return if (bestScore >= 25) bestPost else null
+    }
 
     // ---- Null-safe, never-throwing kotlinx.serialization JSON accessors ----
 
@@ -276,20 +396,32 @@ object CircleFtpApi {
     fun findOrInferCategorySpec(id: Int, name: String): CircleFtpCategorySpec? {
         DEFAULT_MOVIE_CATEGORIES.firstOrNull { it.id == id }?.let { return it }
         DEFAULT_SERIES_CATEGORIES.firstOrNull { it.id == id }?.let { return it }
+        DEFAULT_TV_SHOW_CATEGORIES.firstOrNull { it.id == id }?.let { return it }
 
         val lower = name.lowercase()
         if (NON_VIDEO_CATEGORY_KEYWORDS.any { it in lower }) return null
 
-        val isSeries = lower.contains("series") || lower.contains("serial") || lower.contains("tv show") ||
-            lower.contains("anime") || lower.contains("drama") || lower.contains("natok") ||
-            lower.contains("wwe") || lower.contains("award") || lower.contains("season")
-        val isMovie = lower.contains("movie") || lower.contains("film") || lower.contains("cinema") ||
-            lower.contains("documentary") || lower.contains("animation") || lower.contains("featured") ||
-            lower.contains("bangla") || lower.contains("hindi") || lower.contains("english") ||
-            lower.contains("south") || lower.contains("korean") || lower.contains("dual")
-        if (!isSeries && !isMovie) return null
+        val isTvShow = id in TV_SHOW_CATEGORY_IDS ||
+            lower.contains("tv show") || lower.contains("serial") || lower.contains("wwe") ||
+            lower.contains("award") || lower.contains("reality") || lower.contains("talk show") ||
+            lower.contains("natok") || lower.contains("comedy show") || lower.contains("game show")
+        val isSeries = !isTvShow && (
+            lower.contains("series") || lower.contains("anime") || lower.contains("k-drama") ||
+                lower.contains("kdrama") || lower.contains("drama") || lower.contains("season")
+            )
+        val isMovie = !isTvShow && !isSeries && (
+            lower.contains("movie") || lower.contains("film") || lower.contains("cinema") ||
+                lower.contains("documentary") || lower.contains("animation") || lower.contains("featured") ||
+                lower.contains("bangla") || lower.contains("hindi") || lower.contains("english") ||
+                lower.contains("south") || lower.contains("korean") || lower.contains("dual")
+            )
+        if (!isTvShow && !isSeries && !isMovie) return null
 
-        val mediaType = if (isSeries) MediaType.TV_SERIES else MediaType.MOVIE
+        val mediaType = when {
+            isTvShow -> MediaType.TV_SHOW
+            isSeries -> MediaType.TV_SERIES
+            else -> MediaType.MOVIE
+        }
         val language = when {
             lower.contains("dual") || lower.contains("dubbed") -> "Dual Audio"
             lower.contains("bangla") || lower.contains("bengali") || lower.contains("natok") -> "Bangla"
@@ -307,6 +439,8 @@ object CircleFtpApi {
             lower.contains("anime") -> "Anime"
             lower.contains("animation") || lower.contains("cartoon") -> "Animation"
             lower.contains("documentary") -> "Documentary"
+            lower.contains("reality") -> "Reality"
+            lower.contains("award") -> "Variety"
             lower.contains("drama") || lower.contains("natok") || lower.contains("serial") -> "Drama"
             lower.contains("wwe") || lower.contains("sport") -> "Sport"
             lower.contains("horror") -> "Horror"
@@ -338,26 +472,27 @@ object CircleFtpApi {
             return null
         }
 
-        val contentEl = obj["content"]
-        val mediaType = when (typeStr) {
-            "singlevideo", "movie", "video" -> MediaType.MOVIE
-            "series", "tv", "tvseries", "show" -> MediaType.TV_SERIES
-            else -> when {
-                contentEl is JsonArray -> MediaType.TV_SERIES
-                categoryHint != null -> categoryHint.mediaType
-                else -> MediaType.MOVIE
-            }
-        }
-
         val rawTitle = obj.str("title", "name") ?: return null
         val shortName = obj.str("name")
+        val categoryNames = extractCategoryNames(obj, categoryHint)
+        val isTvShowCategory = isTvShowPost(obj, categoryNames, categoryHint, rawTitle)
+
+        val contentEl = obj["content"]
+        val mediaType = when {
+            isTvShowCategory -> MediaType.TV_SHOW
+            typeStr in setOf("series", "tv", "tvseries", "show") -> MediaType.TV_SERIES
+            typeStr in setOf("singlevideo", "movie", "video") -> MediaType.MOVIE
+            contentEl is JsonArray -> MediaType.TV_SERIES
+            categoryHint != null -> categoryHint.mediaType
+            else -> MediaType.MOVIE
+        }
+
         val year = obj.str("year")?.let { YEAR_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
         val quality = obj.str("quality")
         val posterUrl = resolvePosterUrl(uploadsBase, obj.str("image"), obj.str("imageSm"))
         val overview = obj.str("metaData", "description", "overview")
         val runtimeMinutes = parseWatchTimeMinutes(obj.str("watchTime", "duration"))
 
-        val categoryNames = extractCategoryNames(obj, categoryHint)
         val rating = obj["imdbRating"].asDouble()
             ?: obj["rating"].asDouble()
             ?: obj["imdb"].asDouble()
@@ -395,9 +530,30 @@ object CircleFtpApi {
         )
     }
 
+    private fun isTvShowPost(
+        obj: JsonObject,
+        categoryNames: List<String>,
+        categoryHint: CircleFtpCategorySpec?,
+        rawTitle: String
+    ): Boolean {
+        if (categoryHint?.mediaType == MediaType.TV_SHOW) return true
+        val catArr = obj["categories"].asArr()
+        if (catArr != null) {
+            for (el in catArr) {
+                val cid = el.asObj()?.get("id").asInt() ?: el.asInt()
+                if (cid != null && cid in TV_SHOW_CATEGORY_IDS) return true
+            }
+        }
+        val joined = (categoryNames.joinToString(" ") + " " + rawTitle).lowercase()
+        return joined.contains("tv show") || joined.contains("indian tv") || joined.contains("hindi tv serial") ||
+            joined.contains("wwe") || joined.contains("award show") || joined.contains("kapil sharma") ||
+            joined.contains("shark tank") || joined.contains("bigg boss") || joined.contains("masterchef") ||
+            joined.contains("kaun banega crorepati") || joined.contains("bangla natok")
+    }
+
     /**
      * Parses a CircleFTP detail payload (`GET /api/posts/{id}` or embedded `content`) into a playable
-     * Movie (`streamUrl = direct mp4/mkv`) or TV Series (`episodes = Season/Episode direct links`).
+     * Movie (`streamUrl = direct mp4/mkv`) or TV Series / TV Show (`episodes = Season/Episode direct links`).
      * NEVER throws on `JsonNull`!
      */
     fun parsePostDetail(
@@ -408,18 +564,19 @@ object CircleFtpApi {
         rawPostObj: JsonObject
     ): PostDetailResult? {
         val postObj = unwrapPostObject(rawPostObj)
+        val postId = postObj.str("id", "_id") ?: baseItem.remotePostId
         val rawTitle = postObj.str("title", "name") ?: baseItem.originalFileName
         val quality = postObj.str("quality") ?: baseItem.quality
-        val overview = postObj.str("metaData", "description", "overview") ?: baseItem.overview
-        val runtimeMinutes = parseWatchTimeMinutes(postObj.str("watchTime", "duration")) ?: baseItem.runtimeMinutes
-        val posterUrl = resolvePosterUrl(uploadsBase, postObj.str("image"), postObj.str("imageSm")) ?: baseItem.posterUrl
+        val overview = baseItem.overview ?: postObj.str("metaData", "description", "overview")
+        val runtimeMinutes = baseItem.runtimeMinutes ?: parseWatchTimeMinutes(postObj.str("watchTime", "duration"))
+        val circlePoster = resolvePosterUrl(uploadsBase, postObj.str("image"), postObj.str("imageSm"))
+        val posterUrl = circlePoster ?: baseItem.posterUrl
         val categoryNames = extractCategoryNames(postObj, null)
-        val year = postObj.str("year")?.let { YEAR_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
-            ?: baseItem.releaseYear
+        val year = baseItem.releaseYear ?: postObj.str("year")?.let { YEAR_REGEX.find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
 
-        val rating = postObj["imdbRating"].asDouble()
+        val rating = baseItem.imdbRating
+            ?: postObj["imdbRating"].asDouble()
             ?: postObj["rating"].asDouble()
-            ?: baseItem.imdbRating
 
         val parsed = MediaMetadataParser.parse(rawTitle, "${categoryNames.joinToString("/")}/$rawTitle ${overview.orEmpty()}", rating)
         val language = if (baseItem.language == "Unknown" || baseItem.language == "English") {
@@ -427,6 +584,7 @@ object CircleFtpApi {
         } else baseItem.language
 
         val genres = resolveGenres(categoryNames, null, baseItem.genreList() + parsed.genres, baseItem.mediaType)
+        val postApiUrl = postId?.let { "${apiBase.trimEnd('/')}/posts/$it" } ?: baseItem.folderUrl
 
         val contentEl = postObj["content"]
         val episodesArr = contentEl.asArr()
@@ -440,8 +598,15 @@ object CircleFtpApi {
             )
             if (episodes.isEmpty()) return null
             val sortedEps = episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+            val finalType = if (baseItem.mediaType == MediaType.TV_SHOW || isTvShowPost(postObj, categoryNames, null, rawTitle)) {
+                MediaType.TV_SHOW
+            } else {
+                MediaType.TV_SERIES
+            }
             val updated = baseItem.copy(
-                mediaType = MediaType.TV_SERIES,
+                mediaType = finalType,
+                remotePostId = postId,
+                folderUrl = postApiUrl,
                 streamUrl = sortedEps.first().streamUrl,
                 posterUrl = posterUrl,
                 overview = overview,
@@ -463,8 +628,11 @@ object CircleFtpApi {
             val normalizedLink = resolveMediaLink(apiBase, directVideo)
             val decodedFile = runCatching { URLDecoder.decode(normalizedLink.substringAfterLast('/'), "UTF-8") }
                 .getOrDefault(rawTitle)
+            val finalType = if (baseItem.mediaType == MediaType.TV_SHOW) MediaType.TV_SHOW else MediaType.MOVIE
             val updated = baseItem.copy(
-                mediaType = MediaType.MOVIE,
+                mediaType = finalType,
+                remotePostId = postId,
+                folderUrl = postApiUrl,
                 streamUrl = normalizedLink,
                 originalFileName = decodedFile,
                 posterUrl = posterUrl,

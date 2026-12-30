@@ -3,8 +3,10 @@ package com.bdixstream.app
 import com.bdixstream.app.data.local.BdixServerEntity
 import com.bdixstream.app.data.model.MediaType
 import com.bdixstream.app.data.model.ServerProtocol
+import com.bdixstream.app.data.parser.MediaMetadataParser
 import com.bdixstream.app.data.remote.CircleFtpApi
 import com.bdixstream.app.data.remote.CircleFtpCategorySpec
+import com.bdixstream.app.data.remote.CircleFtpPreloadedCatalog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -23,13 +25,13 @@ class CircleFtpParserTest {
     private val uploadsBase = CircleFtpApi.uploadsBaseFromApi(apiBase)
 
     @Test
-    fun parsesPostsWithNullFieldsWithoutCrashing() {
+    fun parsesPostsWithNullFieldsAndTvShowsWithoutCrashing() {
         val raw = """
             {
               "posts": [
                 {
                   "id": 91021,
-                  "title": "Dune Part Two (2024) 1080p WEB-DL Dual Audio",
+                  "title": "Dune Part Two (2024) [1080p] {HEVC} WEB-DL Dual Audio",
                   "name": null,
                   "type": "singleVideo",
                   "year": 2024,
@@ -54,6 +56,15 @@ class CircleFtpParserTest {
                   "year": "2004",
                   "imageSm": "house.jpg",
                   "categories": [{"id": 9, "name": "English & Foreign TV Series"}]
+                },
+                {
+                  "id": 91024,
+                  "title": "The Kapil Sharma Show (2024)",
+                  "name": "The Kapil Sharma Show",
+                  "type": "series",
+                  "year": 2024,
+                  "imageSm": "kapil.jpg",
+                  "categories": [{"id": 238, "name": "Indian TV Show"}]
                 }
               ],
               "pagination": { "total": 18540, "active": 1, "limit": 20, "pages": 927 }
@@ -61,7 +72,7 @@ class CircleFtpParserTest {
         """.trimIndent()
 
         val page = CircleFtpApi.parsePostsPage(raw)
-        assertEquals(3, page.posts.size)
+        assertEquals(4, page.posts.size)
         assertEquals(18540, page.totalItems)
         assertEquals(927, page.totalPages)
 
@@ -85,6 +96,12 @@ class CircleFtpParserTest {
         assertEquals(MediaType.TV_SERIES, series!!.mediaType)
         assertEquals("Dr. House", series.title)
         assertEquals(2004, series.releaseYear)
+
+        // Indian TV Show category (`238`) maps cleanly to MediaType.TV_SHOW
+        val tvShow = CircleFtpApi.parseSummaryPost(circleServer, apiBase, uploadsBase, page.posts[3])
+        assertNotNull(tvShow)
+        assertEquals(MediaType.TV_SHOW, tvShow!!.mediaType)
+        assertEquals("The Kapil Sharma Show", tvShow.title)
     }
 
     @Test
@@ -121,11 +138,13 @@ class CircleFtpParserTest {
             [
               { "id": 6, "name": "English Movies", "subCategory": [] },
               { "id": 55, "name": "Bangla Movies", "subCategory": [] },
+              { "id": 238, "name": "Indian TV Show", "subCategory": [] },
               { "id": 77, "name": "PC Games", "subCategory": [] }
             ]
         """.trimIndent()
         val parsedCats = CircleFtpApi.parseCategories(catsJson)
-        assertTrue(parsedCats.any { it.id == 55 && it.languageHint == "Bangla" })
+        assertTrue(parsedCats.any { it.id == 55 && it.languageHint == "Bangla" && it.mediaType == MediaType.MOVIE })
+        assertTrue(parsedCats.any { it.id == 238 && it.mediaType == MediaType.TV_SHOW })
         assertTrue(parsedCats.none { it.id == 77 })
     }
 
@@ -213,8 +232,43 @@ class CircleFtpParserTest {
             CircleFtpApi.extractDirectStreamUrl("http://new.circleftp.net:5000/api/posts/600", seriesDetailRaw)
         )
         assertEquals(
-            "http://15.1.4.5/Series/Severance/S01/E01.mkv",
+            "http://15.1.4.4/Series/Severance/S01/E01.mkv",
             CircleFtpApi.toDirectIpUrl(seriesDetail.episodes[0].streamUrl)
         )
+    }
+
+    @Test
+    fun preloadedCatalogCoversMoviesSeriesTvShowsAndMatchesLiveCircleFtpPosts() {
+        val items = CircleFtpPreloadedCatalog.buildInitialItems()
+        assertTrue(items.count { it.mediaType == MediaType.MOVIE } >= 20)
+        assertTrue(items.count { it.mediaType == MediaType.TV_SERIES } >= 15)
+        assertTrue(items.count { it.mediaType == MediaType.TV_SHOW } >= 10)
+        assertTrue(items.all { it.imdbRating != null && !it.imdbId.isNullOrBlank() && !it.overview.isNullOrBlank() })
+        assertTrue(items.all { CircleFtpApi.isCircleResolveUrl(it.streamUrl) })
+
+        val sample = items.first { it.title == "Interstellar" }
+        val parsedQuery = CircleFtpApi.parseCircleResolveUrl(sample.streamUrl)
+        assertNotNull(parsedQuery)
+        assertEquals("Interstellar", parsedQuery!!.title)
+        assertEquals(2014, parsedQuery.year)
+        assertEquals(MediaType.MOVIE, parsedQuery.mediaType)
+
+        val searchResp = CircleFtpApi.parsePostsPage(
+            """
+            {
+              "posts": [
+                { "id": 1001, "title": "Interstellar Documentary (2015)", "type": "singleVideo", "year": "2015" },
+                { "id": 1002, "title": "Interstellar (2014) 1080p Dual Audio", "name": "Interstellar", "type": "singleVideo", "year": "2014" },
+                { "id": 1003, "title": "Interstellar PC Game", "type": "multiFile", "year": "2014" }
+              ]
+            }
+            """.trimIndent()
+        )
+        val matched = CircleFtpApi.findBestMatchingPost(searchResp.posts, "Interstellar", 2014, MediaType.MOVIE)
+        assertNotNull(matched)
+        assertEquals("1002", with(CircleFtpApi) { matched!!.str("id") })
+
+        // Verify cleanRawTitle handles brackets, braces, and parentheses cleanly (Android ICU safe)
+        assertEquals("Interstellar", MediaMetadataParser.cleanRawTitle("Interstellar (2014) [1080p] {x265 HEVC}"))
     }
 }

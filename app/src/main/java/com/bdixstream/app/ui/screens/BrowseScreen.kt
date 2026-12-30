@@ -67,7 +67,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.bdixstream.app.data.local.BdixServerEntity
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import com.bdixstream.app.data.local.MediaItemEntity
 import com.bdixstream.app.data.model.LibraryFilter
 import com.bdixstream.app.data.model.MediaType
@@ -81,7 +83,8 @@ import com.bdixstream.app.ui.viewmodel.ActiveServerBanner
  * Reusable high-performance catalog screen backing:
  * - Movies tab (`fixedMediaType = MediaType.MOVIE`, `showSearchBar = false`)
  * - TV Series tab (`fixedMediaType = MediaType.TV_SERIES`, `showSearchBar = false`)
- * - Centered Search tab (`fixedMediaType = null`, `showSearchBar = true`)
+ * - TV Shows tab (`fixedMediaType = MediaType.TV_SHOW`, `showSearchBar = false`)
+ * - Search tab (`fixedMediaType = null`, `showSearchBar = true`, queries live `http://new.circleftp.net/`)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,19 +93,20 @@ fun CatalogGridScreen(
     fixedMediaType: MediaType?,
     showSearchBar: Boolean,
     items: List<MediaItemEntity>,
-    servers: List<BdixServerEntity>,
     filter: LibraryFilter,
     availableLanguages: List<String>,
     availableGenres: List<String>,
     availableYears: List<Int>,
     serverBanner: ActiveServerBanner,
     isLiveSearching: Boolean,
+    liveSearchNote: String? = null,
+    onSubmitSearch: (() -> Unit)? = null,
     isLoadingMore: Boolean = false,
     canLoadMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
     isCastConnected: Boolean,
     onCastClick: () -> Unit,
-    onServerPillClick: () -> Unit,
+    onRefreshCircleFtp: () -> Unit,
     onUpdateFilter: ((LibraryFilter) -> LibraryFilter) -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit
 ) {
@@ -132,9 +136,9 @@ fun CatalogGridScreen(
         BdixTopBar(
             title = screenTitle,
             serverPillText = serverBanner.statusText,
-            isServerOnline = serverBanner.onlineCount > 0,
+            isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
-            onServerPillClick = onServerPillClick,
+            onServerPillClick = onRefreshCircleFtp,
             onCastClick = onCastClick
         )
 
@@ -152,15 +156,24 @@ fun CatalogGridScreen(
             OutlinedTextField(
                 value = filter.query,
                 onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
-                placeholder = { Text("Search live CircleFTP / BDIX movies & TV series...", color = BdixColors.TextMuted, fontSize = 13.sp) },
+                placeholder = { Text("Search movies, series & TV shows on new.circleftp.net...", color = BdixColors.TextMuted, fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BdixColors.TextSecondary) },
                 trailingIcon = {
-                    if (filter.query.isNotEmpty()) {
-                        IconButton(onClick = { onUpdateFilter { it.copy(query = "") } }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = BdixColors.TextSecondary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (filter.query.isNotEmpty()) {
+                            IconButton(onClick = { onUpdateFilter { it.copy(query = "") } }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = BdixColors.TextSecondary)
+                            }
+                        }
+                        if (filter.query.trim().length >= 2 && onSubmitSearch != null) {
+                            IconButton(onClick = onSubmitSearch) {
+                                Icon(Icons.Default.Search, contentDescription = "Search CircleFTP", tint = BdixColors.CrimsonSoft)
+                            }
                         }
                     }
                 },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmitSearch?.invoke() }),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -176,9 +189,19 @@ fun CatalogGridScreen(
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
-            // Type segmented toggle only in unified Search tab
+            if (!liveSearchNote.isNullOrBlank()) {
+                Text(
+                    text = liveSearchNote,
+                    color = BdixColors.Emerald,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
+                )
+            }
+
+            // 4-way Type toggle in Search tab: All | Movies | Series | TV Shows
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -187,7 +210,7 @@ fun CatalogGridScreen(
                     label = "All",
                     selected = filter.mediaType == null,
                     onClick = { onUpdateFilter { it.copy(mediaType = null) } },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(0.8f)
                 )
                 TypeSegmentChip(
                     label = "Movies",
@@ -196,10 +219,16 @@ fun CatalogGridScreen(
                     modifier = Modifier.weight(1f)
                 )
                 TypeSegmentChip(
-                    label = "TV Series",
+                    label = "Series",
                     selected = filter.mediaType == MediaType.TV_SERIES,
                     onClick = { onUpdateFilter { it.copy(mediaType = MediaType.TV_SERIES) } },
                     modifier = Modifier.weight(1f)
+                )
+                TypeSegmentChip(
+                    label = "TV Shows",
+                    selected = filter.mediaType == MediaType.TV_SHOW,
+                    onClick = { onUpdateFilter { it.copy(mediaType = MediaType.TV_SHOW) } },
+                    modifier = Modifier.weight(1.1f)
                 )
             }
         }
@@ -452,7 +481,6 @@ fun CatalogGridScreen(
         ) {
             FilterBottomSheetContent(
                 filter = filter,
-                servers = servers,
                 availableLanguages = availableLanguages,
                 availableGenres = availableGenres,
                 availableYears = availableYears,
@@ -485,8 +513,9 @@ private fun TypeSegmentChip(
             Text(
                 text = label,
                 color = if (selected) Color.White else BdixColors.TextSecondary,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
             )
         }
     }
@@ -496,7 +525,6 @@ private fun TypeSegmentChip(
 @Composable
 private fun FilterBottomSheetContent(
     filter: LibraryFilter,
-    servers: List<BdixServerEntity>,
     availableLanguages: List<String>,
     availableGenres: List<String>,
     availableYears: List<Int>,
@@ -615,27 +643,6 @@ private fun FilterBottomSheetContent(
                         selectedLabelColor = BdixColors.SkyBlue
                     )
                 )
-            }
-        }
-
-        val syncedServers = servers.filter { it.movieCount + it.seriesCount > 0 }
-        if (syncedServers.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            Text("BDIX Server Source", color = BdixColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            Spacer(Modifier.height(6.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = filter.serverId == null,
-                    onClick = { onUpdateFilter { it.copy(serverId = null) } },
-                    label = { Text("All Servers", fontSize = 12.sp) }
-                )
-                syncedServers.forEach { srv ->
-                    FilterChip(
-                        selected = filter.serverId == srv.id,
-                        onClick = { onUpdateFilter { it.copy(serverId = if (it.serverId == srv.id) null else srv.id) } },
-                        label = { Text(srv.name, fontSize = 12.sp) }
-                    )
-                }
             }
         }
 

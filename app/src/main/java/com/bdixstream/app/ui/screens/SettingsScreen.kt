@@ -2,7 +2,6 @@ package com.bdixstream.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,9 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,8 +25,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -63,11 +59,10 @@ fun SettingsScreen(
     isBusySyncing: Boolean,
     isCastConnected: Boolean,
     onCastClick: () -> Unit,
-    onOpenServersManager: () -> Unit,
-    onReScanAndSync: () -> Unit,
+    onRefreshCircleFtp: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onEnrichNow: () -> Unit,
-    onClearMediaCache: () -> Unit
+    onResetCatalog: () -> Unit
 ) {
     var omdbKeyInput by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
     var tmdbKeyInput by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
@@ -88,29 +83,32 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Auto-Connected BDIX Server Hub Card
-            item(key = "bdix_hub") {
-                SettingsCard(title = "Live BDIX FTP Server (Auto-Selected)") {
+            // Dedicated CircleFTP Source Card (no multi-BDIX server scanning)
+            item(key = "circleftp_hub") {
+                SettingsCard(title = "CircleFTP Streaming Source") {
                     Surface(
                         color = BdixColors.SurfaceElevated,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenServersManager)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(12.dp)
                         ) {
-                            Icon(Icons.Default.Dns, contentDescription = null, tint = if (serverBanner.onlineCount > 0) BdixColors.Emerald else BdixColors.Amber)
+                            Icon(
+                                Icons.Default.Dns,
+                                contentDescription = null,
+                                tint = if (serverBanner.isOnline) BdixColors.Emerald else BdixColors.Amber
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    StatusDot(color = if (serverBanner.onlineCount > 0) BdixColors.Emerald else BdixColors.Amber)
+                                    StatusDot(color = if (serverBanner.isOnline) BdixColors.Emerald else BdixColors.Amber)
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = serverBanner.activeServer?.name ?: "No BDIX Server Connected",
+                                        text = "Circle FTP (new.circleftp.net)",
                                         color = BdixColors.TextPrimary,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp
@@ -118,34 +116,36 @@ fun SettingsScreen(
                                 }
                                 Spacer(Modifier.height(2.dp))
                                 val detailText = buildList {
-                                    serverBanner.activeServer?.latencyMs?.let { add("${it}ms ping") }
-                                    add("${serverBanner.onlineCount}/${serverBanner.totalCount} BDIX online")
+                                    add("http://new.circleftp.net/")
+                                    serverBanner.activeServer?.latencyMs?.let { add("${it}ms") }
                                     diagnostics.ispName?.let { add(it) }
                                 }.joinToString(" • ")
                                 Text(detailText, color = BdixColors.TextSecondary, fontSize = 11.sp)
+                                val err = serverBanner.activeServer?.lastError
+                                if (!err.isNullOrBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(err, color = BdixColors.Amber, fontSize = 11.sp)
+                                }
                             }
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = BdixColors.TextSecondary)
                         }
                     }
 
                     Spacer(Modifier.height(10.dp))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = onReScanAndSync,
-                            enabled = !isBusySyncing,
-                            colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isBusySyncing) "Syncing..." else "Auto-Scan & Sync", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(onClick = onOpenServersManager, shape = RoundedCornerShape(10.dp)) {
-                            Text("Servers / Add FTP", color = Color.White, fontSize = 12.sp)
-                        }
+                    Button(
+                        onClick = onRefreshCircleFtp,
+                        enabled = !isBusySyncing,
+                        colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isBusySyncing) "Syncing CircleFTP..." else "Sync Latest Titles from CircleFTP",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -177,17 +177,17 @@ fun SettingsScreen(
                 }
             }
 
-            // IMDb / OMDb / TMDB / TVMaze Metadata Enrichment
+            // IMDb / TVMaze / OMDb / TMDB Metadata Enrichment
             item(key = "metadata_card") {
-                SettingsCard(title = "IMDb Ratings & Metadata Enrichment") {
+                SettingsCard(title = "IMDb Ratings, Posters & Synopses") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Enrich TV Series (TVMaze)", color = BdixColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("Free, no key required — fetches ratings, genres & posters.", color = BdixColors.TextSecondary, fontSize = 11.sp)
+                            Text("Auto-Enrich Posters & IMDb Info", color = BdixColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text("Free zero-key IMDb, TVMaze & Wikipedia posters, ratings & plots.", color = BdixColors.TextSecondary, fontSize = 11.sp)
                         }
                         Switch(
                             checked = settings.enableTvMazeEnrichment,
@@ -201,8 +201,8 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = omdbKeyInput,
                         onValueChange = { omdbKeyInput = it },
-                        label = { Text("OMDb API Key (Official IMDb Ratings)") },
-                        placeholder = { Text("Free key from omdbapi.com") },
+                        label = { Text("OMDb API Key (Optional IMDb Ratings)") },
+                        placeholder = { Text("Optional free key from omdbapi.com") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -212,8 +212,8 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = tmdbKeyInput,
                         onValueChange = { tmdbKeyInput = it },
-                        label = { Text("TMDB API Key (Posters & Genres)") },
-                        placeholder = { Text("Optional key from themoviedb.org") },
+                        label = { Text("TMDB API Key (Optional Backdrops)") },
+                        placeholder = { Text("Optional free key from themoviedb.org") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -235,7 +235,7 @@ fun SettingsScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
-                        ) { Text("Enrich Library", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        ) { Text("Refresh IMDb & Posters", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
 
                     if (enrichProgress != null) {
@@ -252,43 +252,11 @@ fun SettingsScreen(
                 }
             }
 
-            // Scanner & Crawler Tuning
-            item(key = "crawler_card") {
-                SettingsCard(title = "Scanner & Low-RAM Crawler Tuning") {
-                    Text("Probe Timeout: ${settings.probeTimeoutMs} ms", color = BdixColors.TextPrimary, fontSize = 13.sp)
-                    Slider(
-                        value = settings.probeTimeoutMs.toFloat(),
-                        onValueChange = { v -> onUpdateSettings { it.copy(probeTimeoutMs = v.toInt()) } },
-                        valueRange = 1200f..5000f,
-                        steps = 7,
-                        colors = SliderDefaults.colors(thumbColor = BdixColors.Crimson, activeTrackColor = BdixColors.Crimson)
-                    )
-
-                    Text("Folder Crawl Depth: ${settings.maxCrawlDepth} levels", color = BdixColors.TextPrimary, fontSize = 13.sp)
-                    Slider(
-                        value = settings.maxCrawlDepth.toFloat(),
-                        onValueChange = { v -> onUpdateSettings { it.copy(maxCrawlDepth = v.toInt()) } },
-                        valueRange = 1f..5f,
-                        steps = 3,
-                        colors = SliderDefaults.colors(thumbColor = BdixColors.Crimson, activeTrackColor = BdixColors.Crimson)
-                    )
-
-                    Text("Max Videos per Server: ${settings.maxItemsPerServer}", color = BdixColors.TextPrimary, fontSize = 13.sp)
-                    Slider(
-                        value = settings.maxItemsPerServer.toFloat(),
-                        onValueChange = { v -> onUpdateSettings { it.copy(maxItemsPerServer = v.toInt()) } },
-                        valueRange = 80f..500f,
-                        steps = 6,
-                        colors = SliderDefaults.colors(thumbColor = BdixColors.Crimson, activeTrackColor = BdixColors.Crimson)
-                    )
-                }
-            }
-
             // Storage
             item(key = "storage_card") {
-                SettingsCard(title = "Storage") {
-                    OutlinedButton(onClick = onClearMediaCache, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text("Clear Cached FTP Catalog", color = BdixColors.RoseError, fontWeight = FontWeight.SemiBold)
+                SettingsCard(title = "Catalog Cache") {
+                    OutlinedButton(onClick = onResetCatalog, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text("Reset & Reload CircleFTP Catalog", color = BdixColors.RoseError, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

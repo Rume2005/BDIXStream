@@ -76,14 +76,14 @@ fun HomeScreen(
     isBusySyncing: Boolean,
     isCastConnected: Boolean,
     onCastClick: () -> Unit,
-    onServerPillClick: () -> Unit,
-    onRefreshAutoSync: () -> Unit,
+    onRefreshCircleFtp: () -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit,
     onPlayNow: (MediaItemEntity) -> Unit,
     onQuickSelectLanguage: (String) -> Unit,
     onQuickSelectGenre: (String) -> Unit,
     onOpenMoviesTab: () -> Unit,
-    onOpenSeriesTab: () -> Unit
+    onOpenSeriesTab: () -> Unit,
+    onOpenTvShowsTab: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -94,9 +94,9 @@ fun HomeScreen(
             title = "BDIXStream",
             isBrandTitle = true,
             serverPillText = serverBanner.statusText,
-            isServerOnline = serverBanner.onlineCount > 0,
+            isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
-            onServerPillClick = onServerPillClick,
+            onServerPillClick = onRefreshCircleFtp,
             onCastClick = onCastClick
         )
 
@@ -115,7 +115,7 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Featured Hero Banner
+            // Featured Hero Banner with IMDb Rating, Poster & Synopsis
             if (sections.featured != null) {
                 item(key = "hero", contentType = "hero") {
                     FeaturedHeroBanner(
@@ -126,7 +126,7 @@ fun HomeScreen(
                 }
             } else {
                 item(key = "empty_welcome", contentType = "empty") {
-                    EmptyLibraryCard(onRefresh = onRefreshAutoSync, onManageServers = onServerPillClick)
+                    EmptyLibraryCard(onRefresh = onRefreshCircleFtp)
                 }
             }
 
@@ -270,6 +270,29 @@ fun HomeScreen(
                 }
             }
 
+            // TV Shows Rail
+            if (sections.tvShows.isNotEmpty()) {
+                item(key = "shows_rail", contentType = "rail") {
+                    SectionHeader(
+                        title = "TV Shows (${sections.totalTvShowCount})",
+                        actionLabel = "All Shows",
+                        onActionClick = onOpenTvShowsTab
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(sections.tvShows, key = { "show_${it.id}" }, contentType = { "poster" }) { item ->
+                            MediaPosterCard(
+                                item = item,
+                                onClick = { onOpenDetail(item) },
+                                modifier = Modifier.width(122.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Latest Releases Rail
             if (sections.latestReleases.isNotEmpty()) {
                 item(key = "latest_rail", contentType = "rail") {
@@ -316,7 +339,7 @@ private fun FeaturedHeroBanner(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .height(232.dp)
+            .height(254.dp)
             .clip(HeroShape)
             .border(1.dp, BdixColors.SurfaceBorder, HeroShape)
             .clickable(onClick = onDetailsClick)
@@ -375,6 +398,18 @@ private fun FeaturedHeroBanner(
                 overflow = TextOverflow.Ellipsis
             )
 
+            if (!item.overview.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = item.overview,
+                    color = Color(0xFFD6DCE8),
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             Spacer(Modifier.height(10.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -405,8 +440,7 @@ private fun FeaturedHeroBanner(
 
 @Composable
 private fun EmptyLibraryCard(
-    onRefresh: () -> Unit,
-    onManageServers: () -> Unit
+    onRefresh: () -> Unit
 ) {
     Surface(
         color = BdixColors.Surface,
@@ -417,23 +451,18 @@ private fun EmptyLibraryCard(
             .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(16.dp))
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text("Auto-Scanning BDIX Servers...", color = BdixColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("Loading CircleFTP Catalog...", color = BdixColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text(
-                "BDIXStream automatically finds the fastest connected FTP server on your ISP and syncs movies & TV series.",
+                "Fetching Movies, TV Series & TV Shows directly from http://new.circleftp.net/.",
                 color = BdixColors.TextSecondary,
                 fontSize = 13.sp
             )
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = onRefresh, colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson)) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Retry Auto-Scan")
-                }
-                OutlinedButton(onClick = onManageServers) {
-                    Text("Servers", color = Color.White)
-                }
+            Button(onClick = onRefresh, colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson)) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Sync CircleFTP Now")
             }
         }
     }

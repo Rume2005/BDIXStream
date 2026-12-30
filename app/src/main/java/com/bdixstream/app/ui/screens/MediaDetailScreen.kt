@@ -112,8 +112,9 @@ fun MediaDetailScreen(
         episodes.filter { it.seasonNumber == selectedSeason }
     }
 
-    val primaryStreamUrl = remember(media, episodes) {
-        if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) episodes.first().streamUrl
+    val isEpisodic = media.mediaType == MediaType.TV_SERIES || media.mediaType == MediaType.TV_SHOW
+    val primaryStreamUrl = remember(media, episodes, isEpisodic) {
+        if (isEpisodic && episodes.isNotEmpty()) episodes.first().streamUrl
         else media.streamUrl
     }
 
@@ -239,13 +240,18 @@ fun MediaDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val typeBg = when (media.mediaType) {
+                                MediaType.MOVIE -> BdixColors.Crimson
+                                MediaType.TV_SERIES -> BdixColors.SkyBlue
+                                MediaType.TV_SHOW -> BdixColors.ImdbGold
+                            }
                             Surface(
-                                color = if (media.mediaType == MediaType.TV_SERIES) BdixColors.SkyBlue else BdixColors.Crimson,
+                                color = typeBg,
                                 shape = RoundedCornerShape(5.dp)
                             ) {
                                 Text(
                                     text = media.mediaType.label.uppercase(),
-                                    color = if (media.mediaType == MediaType.TV_SERIES) Color(0xFF0A0D14) else Color.White,
+                                    color = if (media.mediaType == MediaType.MOVIE) Color.White else Color(0xFF0A0D14),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -300,7 +306,7 @@ fun MediaDetailScreen(
                 val specs = buildList {
                     media.releaseYear?.let { add(it.toString()) }
                     if (media.language != "Unknown") add(media.language)
-                    if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) {
+                    if (isEpisodic && episodes.isNotEmpty()) {
                         add("${seasons.size} Season${if (seasons.size == 1) "" else "s"} • ${episodes.size} Episodes")
                     } else if (media.runtimeMinutes != null && media.runtimeMinutes > 0) {
                         add("${media.runtimeMinutes} min")
@@ -337,17 +343,17 @@ fun MediaDetailScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Built-in Native Play CTA (100% in-app, zero external player)
+                // Built-in Native Play CTA (100% in-app CircleFTP playback, zero external player)
                 val primaryCta = when {
-                    media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty() -> "Play ${episodes.first().episodeCode}"
-                    media.mediaType == MediaType.TV_SERIES && isLoadingDetail -> "Loading Episodes..."
-                    media.lastPositionMs > 5_000L -> "Resume Movie"
-                    else -> "Play Now"
+                    isEpisodic && episodes.isNotEmpty() -> "Play ${episodes.first().episodeCode}"
+                    isLoadingDetail -> "Connecting to CircleFTP..."
+                    media.lastPositionMs > 5_000L -> "Resume Playing"
+                    else -> "Play from CircleFTP"
                 }
 
                 Button(
                     onClick = {
-                        if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) {
+                        if (isEpisodic && episodes.isNotEmpty()) {
                             onPlayEpisode(media, episodes.first())
                         } else {
                             onPlayMedia(media)
@@ -365,7 +371,7 @@ fun MediaDetailScreen(
                     Text(primaryCta, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
 
-                // Connected BDIX Server & Multi-Audio/Subtitle Info
+                // CircleFTP Source & Multi-Audio/Subtitle Info
                 Spacer(Modifier.height(14.dp))
                 Surface(
                     color = BdixColors.Surface,
@@ -379,7 +385,7 @@ fun MediaDetailScreen(
                             Icon(Icons.Default.Dns, contentDescription = null, tint = BdixColors.Emerald, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Live from ${media.serverName}",
+                                text = "Streams directly from CircleFTP (new.circleftp.net)",
                                 color = BdixColors.TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -428,8 +434,8 @@ fun MediaDetailScreen(
             }
         }
 
-        // TV Series Season Tabs & Episodes (with live loading indicator while fetching CircleFTP post details)
-        if (media.mediaType == MediaType.TV_SERIES) {
+        // TV Series & TV Shows Season Tabs & Episodes (live-fetched from CircleFTP)
+        if (isEpisodic) {
             item(key = "episodes_header") {
                 Spacer(Modifier.height(18.dp))
                 Row(
@@ -465,7 +471,7 @@ fun MediaDetailScreen(
                     Spacer(Modifier.height(8.dp))
                 } else if (!isLoadingDetail) {
                     Text(
-                        text = "No episode links returned yet — ensure you are on BDIX Wi-Fi and reopen.",
+                        text = "Tap Play from CircleFTP above to stream directly, or ensure CircleFTP Wi-Fi is connected for multi-episode listing.",
                         color = BdixColors.TextMuted,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 16.dp)

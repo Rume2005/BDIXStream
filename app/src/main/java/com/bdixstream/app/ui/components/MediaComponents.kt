@@ -244,13 +244,25 @@ fun MediaPosterCard(
                     .align(Alignment.BottomStart)
                     .padding(6.dp)
             ) {
+                val badgeBg = when (item.mediaType) {
+                    MediaType.MOVIE -> BdixColors.Crimson
+                    MediaType.TV_SERIES -> BdixColors.SkyBlue
+                    MediaType.TV_SHOW -> BdixColors.ImdbGold
+                }
+                val badgeText = when (item.mediaType) {
+                    MediaType.MOVIE -> "MOVIE"
+                    MediaType.TV_SERIES -> "SERIES"
+                    MediaType.TV_SHOW -> "SHOW"
+                }
+                val badgeFg = if (item.mediaType == MediaType.MOVIE) Color.White else Color(0xFF07111F)
+
                 Surface(
-                    color = if (item.mediaType == MediaType.TV_SERIES) BdixColors.SkyBlue else BdixColors.Crimson,
+                    color = badgeBg,
                     shape = BadgeShape4
                 ) {
                     Text(
-                        text = if (item.mediaType == MediaType.TV_SERIES) "TV" else "MOVIE",
-                        color = if (item.mediaType == MediaType.TV_SERIES) Color(0xFF07111F) else Color.White,
+                        text = badgeText,
+                        color = badgeFg,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -299,7 +311,9 @@ fun MediaPosterCard(
             buildList {
                 item.releaseYear?.let { add(it.toString()) }
                 if (item.primaryGenre != "Uncategorized") add(item.primaryGenre)
-                if (item.mediaType == MediaType.TV_SERIES && item.seasonCount > 0) add("${item.seasonCount}S")
+                if ((item.mediaType == MediaType.TV_SERIES || item.mediaType == MediaType.TV_SHOW) && item.seasonCount > 0) {
+                    add("${item.seasonCount}S")
+                }
             }.joinToString(" • ").ifBlank { item.serverName }
         }
 
@@ -323,7 +337,7 @@ fun GeneratedPosterPlaceholder(item: MediaItemEntity) {
             .padding(10.dp)
     ) {
         Icon(
-            imageVector = if (item.mediaType == MediaType.TV_SERIES) Icons.Default.Tv else Icons.Default.Movie,
+            imageVector = if (item.mediaType == MediaType.MOVIE) Icons.Default.Movie else Icons.Default.Tv,
             contentDescription = null,
             tint = Color(0x22FFFFFF),
             modifier = Modifier

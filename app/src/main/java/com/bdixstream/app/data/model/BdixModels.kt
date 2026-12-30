@@ -27,7 +27,8 @@ enum class ServerStatus(val label: String) {
 @Serializable
 enum class MediaType(val label: String) {
     MOVIE("Movie"),
-    TV_SERIES("TV Series")
+    TV_SERIES("TV Series"),
+    TV_SHOW("TV Show")
 }
 
 @Immutable

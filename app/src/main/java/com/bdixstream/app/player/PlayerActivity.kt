@@ -262,14 +262,19 @@ class PlayerActivity : ComponentActivity() {
                     fallbackStreamUrl = null
                     resolvingStatus = "Connecting to CircleFTP / BDIX stream..."
 
-                    // If launched directly from Home/Hero with a CircleFTP /api/posts/{id} URL,
-                    // hydrate real-time details & episodes in Room first so movies & series play seamlessly.
+                    // If launched directly from Home/Hero with a preloaded `circleftp://resolve?...`
+                    // or `/api/posts/{id}` link, hydrate the real CircleFTP stream & episodes first!
                     var targetInputUrl = url
-                    if (mediaId.isNotBlank() && url.contains("/api/posts/", ignoreCase = true)) {
+                    val isCirclePlaceholder = com.bdixstream.app.data.remote.CircleFtpApi.isCircleResolveUrl(url) ||
+                        url.contains("/api/posts/", ignoreCase = true)
+                    if (mediaId.isNotBlank() && isCirclePlaceholder) {
                         val hydrated = runCatching {
                             appContainer.repository.ensureRealTimeDetailsLoaded(mediaId)
                         }.getOrNull()
-                        if (hydrated != null && !hydrated.streamUrl.contains("/api/posts/", ignoreCase = true)) {
+                        if (hydrated != null &&
+                            !com.bdixstream.app.data.remote.CircleFtpApi.isCircleResolveUrl(hydrated.streamUrl) &&
+                            !hydrated.streamUrl.contains("/api/posts/", ignoreCase = true)
+                        ) {
                             targetInputUrl = hydrated.streamUrl
                             activeStreamUrl = hydrated.streamUrl
                             val eps = appContainer.repository.getEpisodesForSeries(mediaId)
@@ -289,11 +294,14 @@ class PlayerActivity : ComponentActivity() {
                     val allSubs = preflight.subtitleTracks
                     val allAudios = preflight.audioTracks
 
-                    if (preflight.diagnosticNote != null &&
-                        (targetUrl.endsWith("/") || targetUrl.contains("/api/posts/", ignoreCase = true))
+                    if (preflight.diagnosticNote != null && (
+                            targetUrl.endsWith("/") ||
+                                targetUrl.contains("/api/posts/", ignoreCase = true) ||
+                                com.bdixstream.app.data.remote.CircleFtpApi.isCircleResolveUrl(targetUrl)
+                            )
                     ) {
                         resolvingStatus = null
-                        customError = "${preflight.diagnosticNote}\nURL: $targetUrl"
+                        customError = "${preflight.diagnosticNote}\nSource: http://new.circleftp.net/"
                         return@launch
                     }
 

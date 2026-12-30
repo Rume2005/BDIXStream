@@ -258,14 +258,22 @@ object MediaMetadataParser {
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .lastOrNull { it in 1950..2029 }
 
+    private val SQUARE_BRACKETS_REGEX = Regex("""\[[^\]]*\]""")
+    private val PAREN_YEAR_REGEX = Regex("""\((?:19\d{2}|20\d{2})[^)]*\)""")
+    private val CURLY_BRACES_REGEX = Regex("""\{[^}]*\}""")
+    private val DASH_SEP_REGEX = Regex("""\s+-\s+""")
+    private val TRAILING_YEAR_REGEX = Regex("""\s+(19[5-9]\d|20[0-3]\d)\s*$""")
+    private val EMPTY_PARENS_REGEX = Regex("""\s*\(\s*\)\s*""")
+    private val EDGE_PUNCT_REGEX = Regex("""^[\s\-:|]+|[\s\-:|]+$""")
+    private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+
     fun cleanRawTitle(raw: String): String {
-        var s = raw
-            .replace(Regex("""\[[^\]]*]"""), " ")
-            .replace(Regex("""\((?:19\d{2}|20\d{2})[^)]*\)"""), " ")
-            .replace(Regex("""\{[^}]*}"""), " ")
+        var s = SQUARE_BRACKETS_REGEX.replace(raw, " ")
+        s = PAREN_YEAR_REGEX.replace(s, " ")
+        s = CURLY_BRACES_REGEX.replace(s, " ")
             .replace('.', ' ')
             .replace('_', ' ')
-            .replace(Regex("""\s+-\s+"""), " ")
+        s = DASH_SEP_REGEX.replace(s, " ")
 
         // Strip everything starting from resolution or quality release tags
         val firstNoise = NOISE_TOKEN_REGEX.find(s)
@@ -276,10 +284,10 @@ object MediaMetadataParser {
         }
 
         // Remove trailing standalone year if still present
-        s = s.replace(Regex("""\s+(19[5-9]\d|20[0-2]\d)\s*$"""), "")
-        s = s.replace(Regex("""\s*\(\s*\)\s*"""), " ")
-        s = s.replace(Regex("""^[\s\-:|]+|[\s\-:|]+$"""), "")
-        s = s.replace(Regex("""\s{2,}"""), " ").trim()
+        s = TRAILING_YEAR_REGEX.replace(s, "")
+        s = EMPTY_PARENS_REGEX.replace(s, " ")
+        s = EDGE_PUNCT_REGEX.replace(s, "")
+        s = MULTI_SPACE_REGEX.replace(s, " ").trim()
 
         return s
     }
