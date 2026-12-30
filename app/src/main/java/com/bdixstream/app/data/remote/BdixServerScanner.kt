@@ -11,9 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -204,37 +201,49 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
         resolvedIp: String?,
         startNs: Long
     ): BdixServerEntity? {
-        val apiBase = when {
+        val primaryApiBase = when {
             normalizedBase.trimEnd('/').endsWith("/api", ignoreCase = true) -> normalizedBase.trimEnd('/')
             normalizedBase.contains(":5000") -> "${normalizedBase.trimEnd('/')}/api"
             else -> "${BdixNetworkFactory.originOf(normalizedBase) ?: normalizedBase.trimEnd('/')}:5000/api"
         }
-        return runCatching {
-            val req = Request.Builder()
-                .url("$apiBase/posts?order=desc&limit=5")
-                .header("Accept", "application/json")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val raw = readCappedString(resp.body, 128 * 1024)
-                val obj = json.parseToJsonElement(raw).jsonObject
-                val posts = obj["posts"]?.jsonArray ?: return null
-                val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-                server.copy(
-                    baseUrl = apiBase,
-                    protocol = ServerProtocol.CIRCLEFTP_API,
-                    status = ServerStatus.ONLINE,
-                    latencyMs = latencyMs,
-                    resolvedIp = resolvedIp,
-                    serverSoftware = "CircleFTP REST API (:5000)",
-                    serverBanner = "CircleFTP Live (${posts.size}+ real-time titles)",
-                    rootDirectoriesJson = json.encodeToString(listOf("Movies (singleVideo)", "TV Series", "Live Search")),
-                    lastCheckedAt = System.currentTimeMillis(),
-                    lastError = null
-                )
-            }
-        }.getOrNull()
+        val candidates = listOfNotNull(
+            primaryApiBase,
+            CircleFtpApi.alternateApiUrl(primaryApiBase)
+        ).distinct()
+
+        for (apiBase in candidates) {
+            val probed = runCatching {
+                val req = Request.Builder()
+                    .url("$apiBase/posts?order=desc&limit=5")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val raw = readCappedString(resp.body, 192 * 1024)
+                    val page = CircleFtpApi.parsePostsPage(raw)
+                    if (page.posts.isEmpty() && page.totalItems == 0) return@use null
+                    val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                    val totalHint = if (page.totalItems > page.posts.size) "${page.totalItems}+" else "${page.posts.size}+"
+                    server.copy(
+                        baseUrl = apiBase,
+                        protocol = ServerProtocol.CIRCLEFTP_API,
+                        status = ServerStatus.ONLINE,
+                        latencyMs = latencyMs,
+                        resolvedIp = resolvedIp ?: if (apiBase.contains("15.1.1.50")) "15.1.1.50" else null,
+                        serverSoftware = "CircleFTP REST API (:5000)",
+                        serverBanner = "CircleFTP Live ($totalHint real-time titles)",
+                        rootDirectoriesJson = json.encodeToString(
+                            listOf("English Movies", "Hindi Movies", "South Indian", "Animation", "TV Series", "Anime")
+                        ),
+                        lastCheckedAt = System.currentTimeMillis(),
+                        lastError = null
+                    )
+                }
+            }.getOrNull()
+            if (probed != null) return probed
+        }
+        return null
     }
 
     private fun tryProbeEmby(
@@ -254,10 +263,10 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val raw = readCappedString(resp.body, 64 * 1024)
-                val obj = json.parseToJsonElement(raw).jsonObject
-                val serverName = obj["ServerName"]?.jsonPrimitive?.content ?: server.name
-                val version = obj["Version"]?.jsonPrimitive?.content
-                val productName = obj["ProductName"]?.jsonPrimitive?.content ?: "Emby/Jellyfin"
+                val obj = with(CircleFtpApi) { json.parseToJsonElement(raw).asObj() } ?: return null
+                val serverName = with(CircleFtpApi) { obj.str("ServerName") } ?: server.name
+                val version = with(CircleFtpApi) { obj.str("Version") }
+                val productName = with(CircleFtpApi) { obj.str("ProductName") } ?: "Emby/Jellyfin"
                 val latency = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
 
                 server.copy(
@@ -391,15 +400,19 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                 val req = Request.Builder().url("https://ipwho.is/").header("Accept", "application/json").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val root = json.parseToJsonElement(readCappedString(resp.body, 32 * 1024)).jsonObject
-                        publicIp = root["ip"]?.jsonPrimitive?.content
-                        city = root["city"]?.jsonPrimitive?.content
-                        country = root["country"]?.jsonPrimitive?.content
-                        val countryCode = root["country_code"]?.jsonPrimitive?.content
-                        isBd = countryCode.equals("BD", ignoreCase = true)
-                        val conn = root["connection"]?.jsonObject
-                        ispName = conn?.get("isp")?.jsonPrimitive?.content ?: conn?.get("org")?.jsonPrimitive?.content
-                        asn = conn?.get("asn")?.jsonPrimitive?.content?.let { "AS$it" }
+                        with(CircleFtpApi) {
+                            val root = json.parseToJsonElement(readCappedString(resp.body, 32 * 1024)).asObj()
+                            if (root != null) {
+                                publicIp = root.str("ip")
+                                city = root.str("city")
+                                country = root.str("country")
+                                val countryCode = root.str("country_code")
+                                isBd = countryCode.equals("BD", ignoreCase = true)
+                                val conn = root["connection"].asObj()
+                                ispName = conn?.str("isp", "org")
+                                asn = conn?.str("asn")?.let { "AS$it" }
+                            }
+                        }
                     }
                 }
             }

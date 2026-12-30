@@ -187,15 +187,18 @@ class PlayerActivity : ComponentActivity() {
             var displaySubtitle by remember { mutableStateOf(initialSubtitleText) }
             var activeStreamUrl by remember { mutableStateOf(initialStreamUrl) }
             var resolvedPlayableUrl by remember { mutableStateOf(initialStreamUrl) }
+            var fallbackStreamUrl by remember { mutableStateOf<String?>(null) }
+            var usedFallbackForCurrent by remember { mutableStateOf(false) }
             var ftpSubtitles by remember { mutableStateOf(initialSubTracks) }
             var ftpAudioTracks by remember { mutableStateOf(initialAudioTracks) }
             var selectedExternalAudioUrl by remember { mutableStateOf<String?>(null) }
             var nextEpisode by remember { mutableStateOf<EpisodeEntity?>(null) }
-            var resolvingStatus by remember { mutableStateOf<String?>("Connecting to BDIX server...") }
+            var resolvingStatus by remember { mutableStateOf<String?>("Connecting to CircleFTP / BDIX server...") }
             var customError by remember { mutableStateOf<String?>(null) }
 
             fun resolveLocalProxy(url: String): String =
-                if (url.startsWith("ftp://", ignoreCase = true)) appContainer.ftpProxy.registerFtpUrl(url) else url
+                if (url.startsWith("ftp://", ignoreCase = true)) appContainer.ftpProxy.registerFtpUrl(url)
+                else BdixNetworkFactory.normalizeMediaUrl(url)
 
             fun buildConfiguredMediaItem(videoUrl: String, subs: List<ExternalTrack>): MediaItem {
                 val builder = MediaItem.Builder().setUri(Uri.parse(videoUrl))
@@ -255,20 +258,49 @@ class PlayerActivity : ComponentActivity() {
             ) {
                 scope.launch {
                     customError = null
-                    resolvingStatus = "Connecting to BDIX FTP & scanning audio/subtitles..."
-                    val preflight = appContainer.repository.resolvePlayableStream(url, knownSubs, knownAudios)
+                    usedFallbackForCurrent = false
+                    fallbackStreamUrl = null
+                    resolvingStatus = "Connecting to CircleFTP / BDIX stream..."
+
+                    // If launched directly from Home/Hero with a CircleFTP /api/posts/{id} URL,
+                    // hydrate real-time details & episodes in Room first so movies & series play seamlessly.
+                    var targetInputUrl = url
+                    if (mediaId.isNotBlank() && url.contains("/api/posts/", ignoreCase = true)) {
+                        val hydrated = runCatching {
+                            appContainer.repository.ensureRealTimeDetailsLoaded(mediaId)
+                        }.getOrNull()
+                        if (hydrated != null && !hydrated.streamUrl.contains("/api/posts/", ignoreCase = true)) {
+                            targetInputUrl = hydrated.streamUrl
+                            activeStreamUrl = hydrated.streamUrl
+                            val eps = appContainer.repository.getEpisodesForSeries(mediaId)
+                            if (eps.isNotEmpty()) {
+                                seriesEpisodes = eps
+                                if (currentEpisodeId.isNullOrBlank()) {
+                                    currentEpisodeId = eps.first().id
+                                    displaySubtitle = "${eps.first().episodeCode} • ${eps.first().title}"
+                                    nextEpisode = eps.getOrNull(1)
+                                }
+                            }
+                        }
+                    }
+
+                    val preflight = appContainer.repository.resolvePlayableStream(targetInputUrl, knownSubs, knownAudios)
                     val targetUrl = preflight.playableUrl
                     val allSubs = preflight.subtitleTracks
                     val allAudios = preflight.audioTracks
 
-                    if (preflight.diagnosticNote != null && targetUrl.endsWith("/")) {
+                    if (preflight.diagnosticNote != null &&
+                        (targetUrl.endsWith("/") || targetUrl.contains("/api/posts/", ignoreCase = true))
+                    ) {
                         resolvingStatus = null
                         customError = "${preflight.diagnosticNote}\nURL: $targetUrl"
                         return@launch
                     }
 
                     val finalVideoUrl = resolveLocalProxy(targetUrl)
+                    val finalFallback = preflight.fallbackUrl?.let { resolveLocalProxy(it) }?.takeIf { it != finalVideoUrl }
                     resolvedPlayableUrl = finalVideoUrl
+                    fallbackStreamUrl = finalFallback
                     ftpSubtitles = allSubs
                     ftpAudioTracks = allAudios
                     resolvingStatus = null
@@ -312,6 +344,23 @@ class PlayerActivity : ComponentActivity() {
                 ftpSubtitleTracks = ftpSubtitles,
                 selectedExternalAudioUrl = selectedExternalAudioUrl,
                 nextEpisode = nextEpisode,
+                onTryFallbackStream = {
+                    val alt = fallbackStreamUrl
+                    if (!usedFallbackForCurrent && !alt.isNullOrBlank() && alt != resolvedPlayableUrl) {
+                        usedFallbackForCurrent = true
+                        resolvedPlayableUrl = alt
+                        val curPos = player.currentPosition.coerceAtLeast(0L)
+                        loadPlayerSource(
+                            videoUrl = alt,
+                            subs = ftpSubtitles,
+                            externalAudioTrack = null,
+                            resumeMs = curPos
+                        )
+                        true
+                    } else {
+                        false
+                    }
+                },
                 onSelectExternalAudio = { extAudio ->
                     val curPos = player.currentPosition.coerceAtLeast(0L)
                     loadPlayerSource(
@@ -492,6 +541,7 @@ private fun BdixCinemaPlayerScreen(
     ftpSubtitleTracks: List<ExternalTrack>,
     selectedExternalAudioUrl: String?,
     nextEpisode: EpisodeEntity?,
+    onTryFallbackStream: () -> Boolean,
     onSelectExternalAudio: (ExternalTrack?) -> Unit,
     onBack: () -> Unit,
     onRetry: () -> Unit,
@@ -521,6 +571,7 @@ private fun BdixCinemaPlayerScreen(
     var hudIsBrightness by remember { mutableStateOf(false) }
 
     val displayError = externalError ?: playerError
+    val latestTryFallback by androidx.compose.runtime.rememberUpdatedState(onTryFallbackStream)
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -537,6 +588,13 @@ private fun BdixCinemaPlayerScreen(
             override fun onTracksChanged(tracks: Tracks) { currentTracks = tracks }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (latestTryFallback()) {
+                    isBuffering = true
+                    playerError = null
+                    hudIsBrightness = false
+                    hudMessage = "Switching to CircleFTP Direct IP..."
+                    return
+                }
                 isBuffering = false
                 val cause = error.cause
                 val detail = when (cause) {

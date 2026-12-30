@@ -109,12 +109,14 @@ class BdixRepository(
         }
 
         val fastest = online.first()
-        settingsStore.updateSettings { it.copy(activeServerId = fastest.id) }
+        val circleServer = online.firstOrNull { it.protocol == ServerProtocol.CIRCLEFTP_API }
+        val selected = circleServer ?: fastest
+        settingsStore.updateSettings { it.copy(activeServerId = selected.id) }
 
-        // Always sync the fastest server first, plus CircleFTP if online, up to 3 servers total
+        // Always sync CircleFTP first when reachable, then fastest peers (up to 3 servers total)
         val targets = buildList {
-            add(fastest)
-            online.firstOrNull { it.protocol == ServerProtocol.CIRCLEFTP_API && it.id != fastest.id }?.let { add(it) }
+            if (circleServer != null) add(circleServer)
+            if (none { it.id == fastest.id }) add(fastest)
             for (srv in online) {
                 if (size >= 3) break
                 if (none { it.id == srv.id }) add(srv)
@@ -123,14 +125,42 @@ class BdixRepository(
 
         var totalSynced = 0
         for (srv in targets) {
-            totalSynced += runCatching { syncServer(srv, onCrawlProgress) }.getOrDefault(0)
+            totalSynced += runCatching {
+                syncServer(srv, onCrawlProgress)
+            }.onFailure { err ->
+                serverDao.updateServerSyncError(srv.id, "Sync error: ${err.message?.take(100)}")
+            }.getOrDefault(0)
         }
 
         AutoSyncSummary(
             onlineServersCount = online.size,
-            selectedServer = fastest,
+            selectedServer = selected,
             syncedTitleCount = totalSynced
         )
+    }
+
+    /**
+     * Real-time CircleFTP live pagination: loads the next page across all CircleFTP Movie or TV Series
+     * categories and persists them into Room so the user can browse the entire CircleFTP library.
+     */
+    suspend fun loadMoreCircleFtpMedia(
+        mediaType: MediaType,
+        nextPage: Int
+    ): Pair<Int, Boolean> = withContext(Dispatchers.IO) {
+        val circleServer = serverDao.getOnlineServers()
+            .firstOrNull { it.protocol == ServerProtocol.CIRCLEFTP_API }
+            ?: serverDao.getServerById(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
+            ?: return@withContext (0 to false)
+
+        val batch = crawler.fetchCircleFtpPageBatch(circleServer, mediaType, nextPage)
+        if (batch.items.isEmpty()) return@withContext (0 to false)
+
+        val existing = mediaDao.getMediaByServer(circleServer.id).associateBy { it.id }
+        val merged = mergePreservingUserData(batch.items, existing)
+        val newlyAdded = merged.count { it.id !in existing }
+        mediaDao.upsertAll(merged)
+        refreshServerCountsFromDb(circleServer.id)
+        newlyAdded to batch.hasMorePages
     }
 
     /**
@@ -150,17 +180,9 @@ class BdixRepository(
             val found = crawler.searchCircleFtpLive(srv, clean)
             if (found.isEmpty()) continue
             val existing = mediaDao.getMediaByServer(srv.id).associateBy { it.id }
-            val merged = found.map { item ->
-                val old = existing[item.id]
-                if (old != null) {
-                    old.copy(
-                        posterUrl = item.posterUrl ?: old.posterUrl,
-                        quality = item.quality ?: old.quality,
-                        releaseYear = item.releaseYear ?: old.releaseYear
-                    )
-                } else item
-            }
+            val merged = mergePreservingUserData(found, existing)
             mediaDao.upsertAll(merged)
+            refreshServerCountsFromDb(srv.id)
             addedCount += merged.size
         }
         addedCount
@@ -261,48 +283,69 @@ class BdixRepository(
         onProgress: (CrawlProgress) -> Unit = {}
     ): Int = withContext(Dispatchers.IO) {
         val settings = settingsStore.getSettings()
-        val crawlResult = crawler.crawlServer(
-            server = server,
-            maxDepth = settings.maxCrawlDepth,
-            maxItems = settings.maxItemsPerServer,
-            onProgress = onProgress
-        )
+        val crawlResult = try {
+            crawler.crawlServer(
+                server = server,
+                maxDepth = settings.maxCrawlDepth,
+                maxItems = settings.maxItemsPerServer,
+                onProgress = onProgress
+            )
+        } catch (err: Exception) {
+            serverDao.updateServerSyncError(server.id, "Sync failed: ${err.message?.take(100)}")
+            throw err
+        }
 
         val existingById = mediaDao.getMediaByServer(server.id).associateBy { it.id }
-        val mergedItems = crawlResult.items.map { item ->
-            val old = existingById[item.id]
-            if (old != null) {
-                item.copy(
-                    isFavorite = old.isFavorite,
-                    lastPlayedAt = old.lastPlayedAt,
-                    lastPositionMs = old.lastPositionMs,
-                    durationMs = old.durationMs,
-                    streamUrl = if (item.streamUrl.contains("/api/posts/") && !old.streamUrl.contains("/api/posts/")) old.streamUrl else item.streamUrl,
-                    imdbRating = item.imdbRating ?: old.imdbRating,
-                    imdbId = item.imdbId ?: old.imdbId,
-                    posterUrl = item.posterUrl ?: old.posterUrl,
-                    backdropUrl = item.backdropUrl ?: old.backdropUrl,
-                    overview = item.overview ?: old.overview,
-                    genres = if (item.primaryGenre == "Uncategorized" && old.primaryGenre != "Uncategorized") old.genres else item.genres,
-                    primaryGenre = if (item.primaryGenre == "Uncategorized" && old.primaryGenre != "Uncategorized") old.primaryGenre else item.primaryGenre,
-                    metadataEnriched = item.metadataEnriched || old.metadataEnriched
-                )
-            } else item
-        }
+        val mergedItems = mergePreservingUserData(crawlResult.items, existingById)
 
         if (mergedItems.isNotEmpty()) {
             mediaDao.upsertAll(mergedItems)
             if (crawlResult.episodes.isNotEmpty()) {
                 episodeDao.upsertAll(crawlResult.episodes)
             }
-            serverDao.updateServerCounts(
-                serverId = server.id,
-                movies = crawlResult.movieCount,
-                series = crawlResult.seriesCount,
-                syncedAt = System.currentTimeMillis()
-            )
+            refreshServerCountsFromDb(server.id)
+        } else {
+            serverDao.updateServerSyncError(server.id, "Connected, but 0 video titles matched on this server")
         }
         mergedItems.size
+    }
+
+    private suspend fun refreshServerCountsFromDb(serverId: String) {
+        val allForServer = mediaDao.getMediaByServer(serverId)
+        serverDao.updateServerCounts(
+            serverId = serverId,
+            movies = allForServer.count { it.mediaType == MediaType.MOVIE },
+            series = allForServer.count { it.mediaType == MediaType.TV_SERIES },
+            syncedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun mergePreservingUserData(
+        freshItems: List<MediaItemEntity>,
+        existingById: Map<String, MediaItemEntity>
+    ): List<MediaItemEntity> = freshItems.map { item ->
+        val old = existingById[item.id]
+        if (old != null) {
+            val keepOldStream = item.streamUrl.contains("/api/posts/", ignoreCase = true) &&
+                !old.streamUrl.contains("/api/posts/", ignoreCase = true) &&
+                !old.streamUrl.endsWith("/null", ignoreCase = true)
+            item.copy(
+                isFavorite = old.isFavorite,
+                lastPlayedAt = old.lastPlayedAt,
+                lastPositionMs = old.lastPositionMs,
+                durationMs = old.durationMs,
+                streamUrl = if (keepOldStream) old.streamUrl else item.streamUrl,
+                imdbRating = item.imdbRating ?: old.imdbRating,
+                imdbId = item.imdbId ?: old.imdbId,
+                posterUrl = item.posterUrl ?: old.posterUrl,
+                backdropUrl = item.backdropUrl ?: old.backdropUrl,
+                overview = item.overview ?: old.overview,
+                runtimeMinutes = item.runtimeMinutes ?: old.runtimeMinutes,
+                genres = if (item.primaryGenre == "Uncategorized" && old.primaryGenre != "Uncategorized") old.genres else item.genres,
+                primaryGenre = if (item.primaryGenre == "Uncategorized" && old.primaryGenre != "Uncategorized") old.primaryGenre else item.primaryGenre,
+                metadataEnriched = item.metadataEnriched || old.metadataEnriched
+            )
+        } else item
     }
 
     suspend fun enrichUnenrichedMedia(

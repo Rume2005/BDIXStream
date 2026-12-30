@@ -182,6 +182,21 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     private val _isLiveSearching = MutableStateFlow(false)
     val isLiveSearching: StateFlow<Boolean> = _isLiveSearching.asStateFlow()
 
+    private val _isLoadingMoreMovies = MutableStateFlow(false)
+    val isLoadingMoreMovies: StateFlow<Boolean> = _isLoadingMoreMovies.asStateFlow()
+
+    private val _isLoadingMoreSeries = MutableStateFlow(false)
+    val isLoadingMoreSeries: StateFlow<Boolean> = _isLoadingMoreSeries.asStateFlow()
+
+    private val _hasMoreMovies = MutableStateFlow(true)
+    val hasMoreMovies: StateFlow<Boolean> = _hasMoreMovies.asStateFlow()
+
+    private val _hasMoreSeries = MutableStateFlow(true)
+    val hasMoreSeries: StateFlow<Boolean> = _hasMoreSeries.asStateFlow()
+
+    private var nextMoviePage = 2
+    private var nextSeriesPage = 2
+
     private val _isLoadingDetail = MutableStateFlow(false)
     val isLoadingDetail: StateFlow<Boolean> = _isLoadingDetail.asStateFlow()
 
@@ -254,6 +269,10 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     fun runAutoScanAndSync(silent: Boolean = false) {
         if (_scanState.value.isScanning || (_crawlProgress.value != null && _crawlProgress.value?.isFinished == false)) return
         viewModelScope.launch {
+            nextMoviePage = 2
+            nextSeriesPage = 2
+            _hasMoreMovies.value = true
+            _hasMoreSeries.value = true
             _scanState.value = ScanState(isScanning = true, checkedCount = 0, totalCount = servers.value.size)
             val summary = repository.autoScanSelectAndSync(
                 onServerChecked = { checked, total, srv ->
@@ -277,6 +296,34 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             } else if (!silent) {
                 _snackbarMessage.value = "No BDIX servers reachable. Connect to Bangladesh broadband Wi-Fi or add your ISP FTP URL in Settings."
             }
+        }
+    }
+
+    fun loadMoreMovies() {
+        if (_isLoadingMoreMovies.value || !_hasMoreMovies.value) return
+        viewModelScope.launch {
+            _isLoadingMoreMovies.value = true
+            val pageToFetch = nextMoviePage
+            val (added, hasMore) = runCatching {
+                repository.loadMoreCircleFtpMedia(MediaType.MOVIE, pageToFetch)
+            }.getOrDefault(0 to false)
+            nextMoviePage = pageToFetch + 1
+            _hasMoreMovies.value = hasMore || added > 0
+            _isLoadingMoreMovies.value = false
+        }
+    }
+
+    fun loadMoreSeries() {
+        if (_isLoadingMoreSeries.value || !_hasMoreSeries.value) return
+        viewModelScope.launch {
+            _isLoadingMoreSeries.value = true
+            val pageToFetch = nextSeriesPage
+            val (added, hasMore) = runCatching {
+                repository.loadMoreCircleFtpMedia(MediaType.TV_SERIES, pageToFetch)
+            }.getOrDefault(0 to false)
+            nextSeriesPage = pageToFetch + 1
+            _hasMoreSeries.value = hasMore || added > 0
+            _isLoadingMoreSeries.value = false
         }
     }
 

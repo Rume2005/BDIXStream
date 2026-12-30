@@ -9,20 +9,20 @@ import com.bdixstream.app.data.model.MediaType
 import com.bdixstream.app.data.model.ServerProtocol
 import com.bdixstream.app.data.parser.MediaMetadataParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -44,6 +44,7 @@ data class CrawlResult(
 
 data class ResolvedStream(
     val playableUrl: String,
+    val fallbackUrl: String? = null,
     val subtitleTracks: List<ExternalTrack> = emptyList(),
     val audioTracks: List<ExternalTrack> = emptyList(),
     val diagnosticNote: String? = null
@@ -54,13 +55,21 @@ data class PostDetailResult(
     val episodes: List<EpisodeEntity>
 )
 
+data class CircleFtpBatchResult(
+    val items: List<MediaItemEntity>,
+    val hasMorePages: Boolean,
+    val totalReported: Int
+)
+
 /**
- * Real-time BDIX FTP & Media Crawler + Live CircleFTP API Client + Multi-Audio/Subtitle FTP Scanner:
- * - CircleFTP (`http://new.circleftp.net/` -> `:5000/api/posts`):
- *   - Real-time movies (`type=singleVideo`) & TV series (`type=series`), ignoring games/software (`singleFile`/`multiFile`)
- *   - Live API search (`?searchTerm=...&order=desc`)
- *   - On-demand real-time post detail (`/api/posts/{id}`) resolving exact stream URLs, seasons (`seasonName`), and episodes
- * - DhakaFlix h5ai shares, Apache/Nginx autoindex, Emby/Jellyfin, and native `ftp://`
+ * Real-time BDIX FTP & Media Crawler + Complete CircleFTP API Client + Multi-Audio/Subtitle FTP Scanner:
+ * - CircleFTP (`http://new.circleftp.net/` -> `:5000/api` with `15.1.1.50:5000` direct IP failover):
+ *   - Home page feed (`/api/home-page/getHomePagePosts`) + dynamic category discovery (`/api/categories`)
+ *   - All Movie & TV Series categories (`categoryExact=<id>&page=<p>&order=desc&limit=30`) + infinite pagination
+ *   - Live API search (`?searchTerm=...&order=desc&limit=40`)
+ *   - On-demand real-time post detail (`/api/posts/{id}`) resolving exact stream URLs, seasons, and episodes
+ *   - Automatic domain -> direct IP stream failover (`ftp3..ftp17`/`index1..2` -> `15.1.x.x`)
+ * - DhakaFlix h5ai shares, CircleFTP index1/index2, Apache/Nginx autoindex, Emby/Jellyfin, and native `ftp://`
  * - Multi-subtitle (`.srt`, `.vtt`, `.ass`, `.ssa`) & multi-audio (`.mka`, `.ac3`, `.aac`, `.mp3`, `.flac`) FTP folder discovery
  */
 class BdixMediaCrawler(
@@ -68,53 +77,138 @@ class BdixMediaCrawler(
     private val streamingClient: OkHttpClient = baseClient
 ) {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
 
     suspend fun crawlServer(
         server: BdixServerEntity,
-        maxDepth: Int = 3,
+        maxDepth: Int = 4,
         maxItems: Int = 200,
         onProgress: (CrawlProgress) -> Unit = {}
     ): CrawlResult = withContext(Dispatchers.IO) {
         when (server.protocol) {
-            ServerProtocol.CIRCLEFTP_API -> crawlCircleFtpApi(server, maxItems, onProgress)
+            ServerProtocol.CIRCLEFTP_API -> crawlCircleFtpApi(server, maxItems.coerceAtLeast(800), onProgress)
             ServerProtocol.EMBY_JELLYFIN -> crawlEmbyJellyfin(server, maxItems, onProgress)
             ServerProtocol.FTP_NATIVE -> crawlNativeFtp(server, maxDepth, maxItems, onProgress)
-            else -> crawlHttpIndex(server, maxDepth, maxItems, onProgress)
+            else -> crawlHttpIndex(server, maxDepth.coerceAtLeast(4), maxItems, onProgress)
         }
     }
 
     /**
-     * Real-time CircleFTP live search (`GET /api/posts?searchTerm=<q>&order=desc`)
-     * so users can discover and play ANY movie or TV series hosted on http://new.circleftp.net/.
+     * Fetches a JSON response from a CircleFTP API endpoint, transparently falling back to
+     * `http://15.1.1.50:5000/api/...` if `new.circleftp.net` fails DNS or network resolution.
+     */
+    private fun fetchCircleJson(
+        client: OkHttpClient,
+        url: String,
+        maxBytes: Int = 2 * 1024 * 1024
+    ): String? {
+        val candidates = listOfNotNull(url, CircleFtpApi.alternateApiUrl(url)).distinct()
+        for (candidate in candidates) {
+            val body = runCatching {
+                val req = Request.Builder()
+                    .url(candidate)
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null
+                    else BdixServerScanner.readCappedString(resp.body, maxBytes)
+                }
+            }.getOrNull()
+            if (!body.isNullOrBlank()) return body
+        }
+        return null
+    }
+
+    /**
+     * Real-time CircleFTP live search (`GET /api/posts?searchTerm=<q>&order=desc&page=<p>&limit=40`)
+     * so users can find and play ANY movie or TV series hosted on http://new.circleftp.net/.
      */
     suspend fun searchCircleFtpLive(
         server: BdixServerEntity,
-        query: String
+        query: String,
+        page: Int = 1
     ): List<MediaItemEntity> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         if (cleanQuery.length < 2) return@withContext emptyList()
         val apiBase = server.baseUrl.trimEnd('/')
-        val uploadsBase = apiBase.removeSuffix("/api") + "/uploads/"
+        val uploadsBase = CircleFtpApi.uploadsBaseFromApi(apiBase)
         val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
-        val url = "$apiBase/posts?searchTerm=$encoded&order=desc"
+        val url = "$apiBase/posts?searchTerm=$encoded&order=desc&page=$page&limit=40"
 
         val client = baseClient.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
             .build()
 
-        runCatching {
-            val req = Request.Builder().url(url).header("Accept", "application/json").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val raw = BdixServerScanner.readCappedString(resp.body, 1536 * 1024)
-                val posts = json.parseToJsonElement(raw).jsonObject["posts"]?.jsonArray ?: return@use emptyList()
-                posts.mapNotNull { el ->
-                    parseCircleFtpSummaryItem(server, apiBase, uploadsBase, el.jsonObject)
-                }.distinctBy { it.id }
-            }
-        }.getOrDefault(emptyList())
+        val raw = fetchCircleJson(client, url, 2 * 1024 * 1024) ?: return@withContext emptyList()
+        val parsedPage = CircleFtpApi.parsePostsPage(raw)
+        parsedPage.posts.mapNotNull { obj ->
+            runCatching {
+                CircleFtpApi.parseSummaryPost(server, apiBase, uploadsBase, obj)
+            }.getOrNull()
+        }.distinctBy { it.id }
+    }
+
+    /**
+     * Fetches a live paginated batch of CircleFTP Movies or TV Series across categories for infinite scrolling.
+     */
+    suspend fun fetchCircleFtpPageBatch(
+        server: BdixServerEntity,
+        mediaType: MediaType,
+        page: Int,
+        limitPerCategory: Int = 25
+    ): CircleFtpBatchResult = withContext(Dispatchers.IO) {
+        val apiBase = server.baseUrl.trimEnd('/')
+        val uploadsBase = CircleFtpApi.uploadsBaseFromApi(apiBase)
+        val client = baseClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+
+        val categories = if (mediaType == MediaType.MOVIE) {
+            CircleFtpApi.DEFAULT_MOVIE_CATEGORIES.filter { it.id != 80 }
+        } else {
+            CircleFtpApi.DEFAULT_SERIES_CATEGORIES
+        }
+
+        val sem = Semaphore(4)
+        val results = coroutineScope {
+            categories.map { cat ->
+                async {
+                    sem.withPermit {
+                        val url = "$apiBase/posts?categoryExact=${cat.id}&page=$page&order=desc&limit=$limitPerCategory"
+                        val raw = fetchCircleJson(client, url, 2 * 1024 * 1024) ?: return@withPermit Triple(emptyList<MediaItemEntity>(), false, 0)
+                        val pageResp = CircleFtpApi.parsePostsPage(raw)
+                        val items = pageResp.posts.mapNotNull { obj ->
+                            runCatching {
+                                CircleFtpApi.parseSummaryPost(server, apiBase, uploadsBase, obj, cat)
+                            }.getOrNull()
+                        }
+                        val hasNext = pageResp.activePage < pageResp.totalPages && pageResp.posts.isNotEmpty()
+                        Triple(items, hasNext, pageResp.totalItems)
+                    }
+                }
+            }.awaitAll()
+        }
+
+        // Also pull general latest page as safety net so no uncategorized titles are missed
+        val generalItems = if (page <= 8) {
+            val generalRaw = fetchCircleJson(client, "$apiBase/posts?order=desc&page=$page&limit=50", 2 * 1024 * 1024)
+            if (generalRaw != null) {
+                CircleFtpApi.parsePostsPage(generalRaw).posts.mapNotNull { obj ->
+                    runCatching { CircleFtpApi.parseSummaryPost(server, apiBase, uploadsBase, obj) }.getOrNull()
+                }
+            } else emptyList()
+        } else emptyList()
+
+        val allItems = (results.flatMap { it.first } + generalItems).distinctBy { it.id }
+        val hasMore = results.any { it.second }
+        val total = results.sumOf { it.third }
+        CircleFtpBatchResult(allItems, hasMore, total)
     }
 
     /**
@@ -130,24 +224,16 @@ class BdixMediaCrawler(
             ?: return@withContext null
 
         val apiBase = server.baseUrl.trimEnd('/')
-        val uploadsBase = apiBase.removeSuffix("/api") + "/uploads/"
+        val uploadsBase = CircleFtpApi.uploadsBaseFromApi(apiBase)
         val client = baseClient.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .build()
 
+        val raw = fetchCircleJson(client, "$apiBase/posts/$postId", 1024 * 1024) ?: return@withContext null
         runCatching {
-            val req = Request.Builder()
-                .url("$apiBase/posts/$postId")
-                .header("Accept", "application/json")
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val raw = BdixServerScanner.readCappedString(resp.body, 1024 * 1024)
-                val postObj = json.parseToJsonElement(raw).jsonObject
-                parseCircleFtpDetailIntoResult(server, apiBase, uploadsBase, item, postObj)
-            }
+            val postObj = with(CircleFtpApi) { json.parseToJsonElement(raw).asObj() } ?: return@runCatching null
+            CircleFtpApi.parsePostDetail(server, apiBase, uploadsBase, item, postObj)
         }.getOrNull()
     }
 
@@ -155,7 +241,8 @@ class BdixMediaCrawler(
      * Resolves a stream URL in real time right before Media3 ExoPlayer plays it:
      * 1. If the URL is a CircleFTP `/api/posts/{id}` placeholder, resolves the live direct video URL first.
      * 2. Normalizes spaces/brackets (`[1080p]`) without double-encoding.
-     * 3. Follows redirects and verifies non-HTML video stream via `Range: bytes=0-1`.
+     * 3. Computes CircleFTP Direct IP fallback (`ftpX/indexX.circleftp.net` -> `15.1.x.x`) and verifies
+     *    stream reachability via a fast `Range: bytes=0-1` probe, auto-failing over to Direct IP if DNS/HTTP fails.
      * 4. Inspects the video's parent FTP/HTTP directory in real time to discover ALL available
      *    multiple subtitle files (`.srt`, `.vtt`, `.ass`, `.ssa`) and external audio files
      *    (`.mka`, `.ac3`, `.aac`, `.mp3`, `.flac`) hosted alongside the video!
@@ -172,6 +259,13 @@ class BdixMediaCrawler(
             val liveDirect = resolveDirectLinkFromCirclePostUrl(candidateUrl)
             if (liveDirect != null) {
                 candidateUrl = liveDirect
+            } else {
+                return@withContext ResolvedStream(
+                    playableUrl = candidateUrl,
+                    subtitleTracks = existingSubtitles,
+                    audioTracks = existingAudioTracks,
+                    diagnosticNote = "Could not fetch direct video link from CircleFTP post API ($candidateUrl)"
+                )
             }
         }
 
@@ -185,58 +279,38 @@ class BdixMediaCrawler(
         }
 
         if (candidateUrl.startsWith("http://127.0.0.1", ignoreCase = true)) {
-            return@withContext ResolvedStream(candidateUrl, existingSubtitles, existingAudioTracks)
+            return@withContext ResolvedStream(candidateUrl, null, existingSubtitles, existingAudioTracks)
         }
 
+        val ipFallback = CircleFtpApi.toDirectIpUrl(candidateUrl)?.let { BdixNetworkFactory.normalizeMediaUrl(it) }
         var resolvedUrl = candidateUrl
+        var alternateUrl: String? = ipFallback?.takeIf { it != candidateUrl }
         var diagnosticNote: String? = null
         val discoveredSubs = existingSubtitles.toMutableList()
         val discoveredAudio = existingAudioTracks.toMutableList()
 
-        // Step 2: Fast Range 0-1 pre-flight check + redirect follow + HTML directory unwrap
-        runCatching {
-            val req = Request.Builder()
-                .url(candidateUrl)
-                .header("Range", "bytes=0-1")
-                .get()
-                .build()
-            streamingClient.newCall(req).execute().use { resp ->
-                val finalUrl = BdixNetworkFactory.normalizeMediaUrl(resp.request.url.toString())
-                val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                val code = resp.code
+        // Step 2: Fast Range 0-1 pre-flight check + redirect follow + Direct IP failover + HTML directory unwrap
+        val probeClient = streamingClient.newBuilder()
+            .connectTimeout(4500, TimeUnit.MILLISECONDS)
+            .readTimeout(5500, TimeUnit.MILLISECONDS)
+            .build()
 
-                if (code in 200..299 && !contentType.contains("text/html")) {
-                    resolvedUrl = finalUrl
-                } else if (code in 200..299 && contentType.contains("text/html")) {
-                    val html = BdixServerScanner.readCappedString(resp.body, 256 * 1024)
-                    val entries = HttpDirectoryParser.parseHtmlListing(html, finalUrl)
-                    val video = entries.firstOrNull { it.isVideo }
-                    entries.filter { it.isSubtitle }.forEach {
-                        discoveredSubs += HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url)
-                    }
-                    entries.filter { it.isAudio }.forEach {
-                        discoveredAudio += HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url)
-                    }
-                    if (video != null) {
-                        resolvedUrl = video.url
-                    } else {
-                        val srcMatch = DIRECT_VIDEO_URL_REGEX.find(html)?.value
-                        if (srcMatch != null) {
-                            val abs = if (srcMatch.startsWith("http", true)) srcMatch
-                            else "${BdixNetworkFactory.originOf(finalUrl).orEmpty()}/${srcMatch.trimStart('/')}"
-                            resolvedUrl = BdixNetworkFactory.normalizeMediaUrl(abs)
-                        } else {
-                            resolvedUrl = finalUrl
-                            diagnosticNote = "Server returned HTML page instead of video file"
-                        }
-                    }
-                } else {
-                    resolvedUrl = finalUrl
-                    diagnosticNote = "Server responded HTTP $code"
-                }
+        val primaryProbe = probeMediaUrl(probeClient, candidateUrl, discoveredSubs, discoveredAudio)
+        if (primaryProbe.verifiedPlayable) {
+            resolvedUrl = primaryProbe.resolvedUrl
+        } else if (ipFallback != null && ipFallback != candidateUrl) {
+            val fallbackProbe = probeMediaUrl(probeClient, ipFallback, discoveredSubs, discoveredAudio)
+            if (fallbackProbe.verifiedPlayable) {
+                resolvedUrl = fallbackProbe.resolvedUrl
+                alternateUrl = candidateUrl
+            } else {
+                // Keep primary normalized URL + Direct IP fallback so ExoPlayer can still attempt both directly
+                resolvedUrl = primaryProbe.resolvedUrl
+                diagnosticNote = primaryProbe.note ?: fallbackProbe.note
             }
-        }.onFailure { err ->
-            diagnosticNote = err.message?.take(120)
+        } else {
+            resolvedUrl = primaryProbe.resolvedUrl
+            diagnosticNote = primaryProbe.note
         }
 
         // Step 3: Real-time parent directory scan on the BDIX HTTP/h5ai server for ALL extra subtitles & audio files
@@ -246,34 +320,88 @@ class BdixMediaCrawler(
 
         ResolvedStream(
             playableUrl = resolvedUrl,
+            fallbackUrl = alternateUrl,
             subtitleTracks = discoveredSubs.distinctBy { it.url },
             audioTracks = discoveredAudio.distinctBy { it.url },
             diagnosticNote = diagnosticNote
         )
     }
 
-    private fun resolveDirectLinkFromCirclePostUrl(postUrl: String): String? {
-        return runCatching {
-            val req = Request.Builder().url(postUrl).header("Accept", "application/json").get().build()
-            baseClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val raw = BdixServerScanner.readCappedString(resp.body, 512 * 1024)
-                val obj = json.parseToJsonElement(raw).jsonObject
-                val apiBase = postUrl.substringBefore("/posts/")
-                val content = obj["content"]
-                when (content) {
-                    is JsonPrimitive -> content.content.trim().takeIf { it.isNotBlank() }?.let { resolveCircleLink(apiBase, it) }
-                    is JsonArray -> content.firstOrNull()?.jsonObject?.get("episodes")?.jsonArray
-                        ?.firstOrNull()?.jsonObject?.get("link")?.jsonPrimitive?.content?.trim()
-                        ?.takeIf { it.isNotBlank() }?.let { resolveCircleLink(apiBase, it) }
-                    else -> null
+    private data class StreamProbeOutcome(
+        val resolvedUrl: String,
+        val verifiedPlayable: Boolean,
+        val note: String? = null
+    )
+
+    private fun probeMediaUrl(
+        client: OkHttpClient,
+        url: String,
+        discoveredSubs: MutableList<ExternalTrack>,
+        discoveredAudio: MutableList<ExternalTrack>
+    ): StreamProbeOutcome {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Range", "bytes=0-1")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val finalUrl = BdixNetworkFactory.normalizeMediaUrl(resp.request.url.toString())
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val code = resp.code
+
+                when {
+                    code in 200..299 && !contentType.contains("text/html") ->
+                        StreamProbeOutcome(finalUrl, verifiedPlayable = true)
+
+                    code in 200..299 && contentType.contains("text/html") -> {
+                        val html = BdixServerScanner.readCappedString(resp.body, 256 * 1024)
+                        val entries = HttpDirectoryParser.parseHtmlListing(html, finalUrl)
+                        val video = entries.firstOrNull { it.isVideo }
+                        entries.filter { it.isSubtitle }.forEach {
+                            discoveredSubs += HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url)
+                        }
+                        entries.filter { it.isAudio }.forEach {
+                            discoveredAudio += HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url)
+                        }
+                        if (video != null) {
+                            StreamProbeOutcome(video.url, verifiedPlayable = true)
+                        } else {
+                            val srcMatch = DIRECT_VIDEO_URL_REGEX.find(html)?.value
+                            if (srcMatch != null) {
+                                val abs = if (srcMatch.startsWith("http", true)) srcMatch
+                                else "${BdixNetworkFactory.originOf(finalUrl).orEmpty()}/${srcMatch.trimStart('/')}"
+                                StreamProbeOutcome(BdixNetworkFactory.normalizeMediaUrl(abs), verifiedPlayable = true)
+                            } else {
+                                StreamProbeOutcome(finalUrl, verifiedPlayable = false, note = "Server returned HTML page instead of video file")
+                            }
+                        }
+                    }
+
+                    // 416 Range Not Satisfiable / 405 Method/Range quirks: file exists, let ExoPlayer play directly!
+                    code == 416 || code == 405 || code == 501 ->
+                        StreamProbeOutcome(finalUrl, verifiedPlayable = true)
+
+                    else ->
+                        StreamProbeOutcome(finalUrl, verifiedPlayable = false, note = "Server responded HTTP $code")
                 }
             }
-        }.getOrNull()
+        } catch (err: Exception) {
+            StreamProbeOutcome(url, verifiedPlayable = false, note = err.message?.take(120))
+        }
+    }
+
+    private fun resolveDirectLinkFromCirclePostUrl(postUrl: String): String? {
+        val client = baseClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .build()
+        val raw = fetchCircleJson(client, postUrl, 768 * 1024) ?: return null
+        return CircleFtpApi.extractDirectStreamUrl(postUrl, raw)
     }
 
     /**
-     * Scans the parent directory of an HTTP/h5ai video stream URL (with a short 2.2s timeout)
+     * Scans the parent directory of an HTTP/h5ai video stream URL (with a short 1.8s timeout)
      * to discover multiple external `.srt`/`.vtt`/`.ass` subtitles and `.mka`/`.ac3`/`.aac` audio tracks.
      */
     private fun scanHttpParentDirectoryForTracks(videoUrl: String): Pair<List<ExternalTrack>, List<ExternalTrack>> {
@@ -282,8 +410,8 @@ class BdixMediaCrawler(
             ?.let { "$it/" } ?: return emptyList<ExternalTrack>() to emptyList()
 
         val fastClient = baseClient.newBuilder()
-            .connectTimeout(2200, TimeUnit.MILLISECONDS)
-            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .connectTimeout(1800, TimeUnit.MILLISECONDS)
+            .readTimeout(2000, TimeUnit.MILLISECONDS)
             .build()
 
         // Try standard HTML listing first (works on Apache/Nginx/CircleFTP index1/index2/FTPBD)
@@ -358,10 +486,13 @@ class BdixMediaCrawler(
     }
 
     /**
-     * Real-time CircleFTP REST API (`http://new.circleftp.net:5000/api`) crawler:
-     * Fetches live Movies (`type=singleVideo`) AND live TV Series (`type=series`),
-     * strictly skips non-media posts (`singleFile`, `multiFile` games/software),
-     * populates full real-time catalog immediately, and pre-loads direct stream details.
+     * Complete Real-Time CircleFTP REST API (`http://new.circleftp.net:5000/api`) crawler:
+     * 1. Fetches `/api/home-page/getHomePagePosts` (most visited, latest uploads, all category shelves).
+     * 2. Fetches `/api/categories` to discover ALL dynamic movie/series categories on CircleFTP.
+     * 3. Concurrently fetches every Movie & TV Series category (`categoryExact=<id>&page=1&order=desc&limit=30`)
+     *    plus general latest posts (`page=1..2&limit=50`) with 100% null-safe parsing.
+     * 4. Eagerly resolves direct playable links & episodes for the top titles so playback starts instantly,
+     *    while keeping the entire CircleFTP library fast and low-RAM (on-demand detail resolution for the rest).
      */
     private suspend fun crawlCircleFtpApi(
         server: BdixServerEntity,
@@ -369,278 +500,195 @@ class BdixMediaCrawler(
         onProgress: (CrawlProgress) -> Unit
     ): CrawlResult {
         val apiBase = server.baseUrl.trimEnd('/')
-        val uploadsBase = apiBase.removeSuffix("/api") + "/uploads/"
+        val uploadsBase = CircleFtpApi.uploadsBaseFromApi(apiBase)
         val client = baseClient.newBuilder()
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .build()
 
-        onProgress(CrawlProgress(server.id, server.name, "Loading live CircleFTP Movies & TV Series...", 1, 0))
+        onProgress(CrawlProgress(server.id, server.name, "Fetching CircleFTP live homepage & categories...", 1, 0))
 
-        val halfLimit = (maxItems / 2).coerceIn(40, 100)
-        val rawPosts = mutableListOf<JsonObject>()
-        val seenIds = mutableSetOf<String>()
+        // Linked map preserving discovery order & deduplicating by CircleFTP post ID
+        val collected = linkedMapOf<String, Pair<JsonObject, CircleFtpCategorySpec?>>()
 
-        // Fetch dedicated real-time Movies (`singleVideo`) + TV Series (`series`) + latest combined fallback
-        val endpoints = listOf(
-            "$apiBase/posts?type=singleVideo&order=desc&limit=$halfLimit",
-            "$apiBase/posts?type=series&order=desc&limit=$halfLimit",
-            "$apiBase/posts?order=desc&limit=$halfLimit"
+        fun recordPost(obj: JsonObject, hint: CircleFtpCategorySpec?) {
+            val id = with(CircleFtpApi) { obj.str("id", "_id") } ?: return
+            val existing = collected[id]
+            if (existing == null) {
+                collected[id] = obj to hint
+            } else if (existing.second == null && hint != null) {
+                collected[id] = existing.first to hint
+            }
+        }
+
+        // Stage 1: Fetch HomePage feed + live categories list concurrently
+        val (homeRaw, categoriesRaw) = coroutineScope {
+            val homeJob = async { fetchCircleJson(client, "$apiBase/home-page/getHomePagePosts", 3 * 1024 * 1024) }
+            val catsJob = async { fetchCircleJson(client, "$apiBase/categories", 512 * 1024) }
+            homeJob.await() to catsJob.await()
+        }
+
+        if (homeRaw != null) {
+            CircleFtpApi.parseHomePagePosts(homeRaw).forEach { (obj, hint) ->
+                recordPost(obj, hint)
+            }
+        }
+
+        val dynamicCats = categoriesRaw?.let { CircleFtpApi.parseCategories(it) }.orEmpty()
+        val allCategories = (CircleFtpApi.DEFAULT_MOVIE_CATEGORIES + CircleFtpApi.DEFAULT_SERIES_CATEGORIES + dynamicCats)
+            .distinctBy { it.id }
+
+        onProgress(
+            CrawlProgress(
+                server.id,
+                server.name,
+                "Loading ${allCategories.size} CircleFTP Movie & TV Series categories...",
+                2,
+                collected.size
+            )
         )
 
-        for (endpoint in endpoints) {
-            currentCoroutineContext().ensureActive()
-            runCatching {
-                val req = Request.Builder().url(endpoint).header("Accept", "application/json").get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use
-                    val raw = BdixServerScanner.readCappedString(resp.body, 2 * 1024 * 1024)
-                    val posts = json.parseToJsonElement(raw).jsonObject["posts"]?.jsonArray ?: return@use
-                    for (el in posts) {
-                        val obj = el.jsonObject
-                        val id = obj["id"]?.jsonPrimitive?.content ?: continue
-                        if (seenIds.add(id)) {
-                            rawPosts += obj
+        // Stage 2: Concurrently fetch Page 1 of ALL Movie & TV Series categories + latest general pages
+        val fetchSem = Semaphore(4)
+        var fetchedPages = 2
+        val lock = Any()
+
+        val fetchedBatches = coroutineScope {
+            val catJobs = allCategories.map { cat ->
+                async {
+                    fetchSem.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val url = "$apiBase/posts?categoryExact=${cat.id}&page=1&order=desc&limit=30"
+                        val raw = fetchCircleJson(client, url, 2 * 1024 * 1024)
+                        val posts = if (raw != null) CircleFtpApi.parsePostsPage(raw).posts else emptyList()
+                        val progressNow: Pair<Int, String>
+                        synchronized(lock) {
+                            fetchedPages++
+                            progressNow = fetchedPages to cat.name
                         }
+                        onProgress(CrawlProgress(server.id, server.name, progressNow.second, progressNow.first, collected.size + posts.size))
+                        posts.map { it to (cat as CircleFtpCategorySpec?) }
                     }
                 }
             }
+            val latestJobs = listOf(1, 2).map { pageNum ->
+                async {
+                    fetchSem.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val url = "$apiBase/posts?order=desc&page=$pageNum&limit=50"
+                        val raw = fetchCircleJson(client, url, 2 * 1024 * 1024)
+                        val posts = if (raw != null) CircleFtpApi.parsePostsPage(raw).posts else emptyList()
+                        posts.map { it to (null as CircleFtpCategorySpec?) }
+                    }
+                }
+            }
+            (catJobs + latestJobs).awaitAll()
+        }
+
+        fetchedBatches.forEach { batch ->
+            batch.forEach { (obj, hint) -> recordPost(obj, hint) }
+        }
+
+        // Stage 3: Parse every post safely (one malformed post can NEVER abort the catalog!)
+        val parsedEntries = mutableListOf<Pair<MediaItemEntity, JsonObject>>()
+        for ((_, pair) in collected) {
+            currentCoroutineContext().ensureActive()
+            if (parsedEntries.size >= maxItems) break
+            val (summaryObj, hint) = pair
+            val item = runCatching {
+                CircleFtpApi.parseSummaryPost(server, apiBase, uploadsBase, summaryObj, hint)
+            }.getOrNull() ?: continue
+            parsedEntries += item to summaryObj
         }
 
         val mediaItems = mutableListOf<MediaItemEntity>()
         val allEpisodes = mutableListOf<EpisodeEntity>()
-        var lastEmit = 0L
+        val eagerIndices = mutableSetOf<Int>()
 
-        for ((index, summary) in rawPosts.withIndex()) {
-            currentCoroutineContext().ensureActive()
-            if (mediaItems.size >= maxItems) break
-            val baseItem = parseCircleFtpSummaryItem(server, apiBase, uploadsBase, summary) ?: continue
-
-            // If content is already embedded, parse full stream/episodes right away;
-            // otherwise eagerly resolve the first 16 posts so Home/Hero streams start instantaneously,
-            // and keep remaining posts fast-loaded (detail resolves on-demand in ~50ms when tapped!).
-            if (summary["content"] != null) {
-                val detailRes = parseCircleFtpDetailIntoResult(server, apiBase, uploadsBase, baseItem, summary)
-                if (detailRes != null) {
-                    mediaItems += detailRes.updatedItem
-                    allEpisodes += detailRes.episodes
+        // Pick up to 6 movies + 6 series to eagerly resolve direct playable links right away
+        var eagerMovies = 0
+        var eagerSeries = 0
+        parsedEntries.forEachIndexed { idx, (item, summaryObj) ->
+            val hasEmbeddedContent = hasUsableCircleContent(summaryObj)
+            if (!hasEmbeddedContent && item.remotePostId != null) {
+                if (item.mediaType == MediaType.MOVIE && eagerMovies < 6) {
+                    eagerIndices += idx
+                    eagerMovies++
+                } else if (item.mediaType == MediaType.TV_SERIES && eagerSeries < 6) {
+                    eagerIndices += idx
+                    eagerSeries++
                 }
-            } else if (mediaItems.size < 16 && baseItem.remotePostId != null) {
-                val fetched = runCatching {
-                    val dReq = Request.Builder().url("$apiBase/posts/${baseItem.remotePostId}").header("Accept", "application/json").get().build()
-                    client.newCall(dReq).execute().use { dResp ->
-                        if (!dResp.isSuccessful) null
-                        else {
-                            val dObj = json.parseToJsonElement(BdixServerScanner.readCappedString(dResp.body, 512 * 1024)).jsonObject
-                            parseCircleFtpDetailIntoResult(server, apiBase, uploadsBase, baseItem, dObj)
-                        }
+            }
+        }
+
+        // Concurrently resolve the eager top titles
+        val detailSem = Semaphore(4)
+        val eagerResults: Map<Int, PostDetailResult?> = coroutineScope {
+            eagerIndices.map { idx ->
+                async {
+                    detailSem.withPermit {
+                        val baseItem = parsedEntries[idx].first
+                        val postId = baseItem.remotePostId ?: return@withPermit idx to null
+                        val raw = fetchCircleJson(client, "$apiBase/posts/$postId", 768 * 1024) ?: return@withPermit idx to null
+                        val parsed = runCatching {
+                            val dObj = with(CircleFtpApi) { json.parseToJsonElement(raw).asObj() } ?: return@runCatching null
+                            CircleFtpApi.parsePostDetail(server, apiBase, uploadsBase, baseItem, dObj)
+                        }.getOrNull()
+                        idx to parsed
                     }
-                }.getOrNull()
-                if (fetched != null) {
-                    mediaItems += fetched.updatedItem
-                    allEpisodes += fetched.episodes
-                } else {
-                    mediaItems += baseItem
                 }
+            }.awaitAll().toMap()
+        }
+
+        parsedEntries.forEachIndexed { idx, (baseItem, summaryObj) ->
+            val resolved: PostDetailResult? = when {
+                hasUsableCircleContent(summaryObj) -> runCatching {
+                    CircleFtpApi.parsePostDetail(server, apiBase, uploadsBase, baseItem, summaryObj)
+                }.getOrNull()
+                idx in eagerResults -> eagerResults[idx]
+                else -> null
+            }
+            if (resolved != null) {
+                mediaItems += resolved.updatedItem
+                allEpisodes += resolved.episodes
             } else {
                 mediaItems += baseItem
             }
-
-            val now = System.currentTimeMillis()
-            if (now - lastEmit >= 350L) {
-                lastEmit = now
-                onProgress(CrawlProgress(server.id, server.name, baseItem.title, index + 1, mediaItems.size))
-            }
         }
 
-        onProgress(CrawlProgress(server.id, server.name, "Synced live CircleFTP catalog", rawPosts.size, mediaItems.size, isFinished = true))
         val dedupItems = mediaItems.distinctBy { it.id }
+        val movieCount = dedupItems.count { it.mediaType == MediaType.MOVIE }
+        val seriesCount = dedupItems.count { it.mediaType == MediaType.TV_SERIES }
+
+        onProgress(
+            CrawlProgress(
+                server.id,
+                server.name,
+                "Loaded $movieCount Movies & $seriesCount TV Series from CircleFTP",
+                fetchedPages,
+                dedupItems.size,
+                isFinished = true
+            )
+        )
+
         return CrawlResult(
             items = dedupItems,
             episodes = allEpisodes.distinctBy { it.id },
-            movieCount = dedupItems.count { it.mediaType == MediaType.MOVIE },
-            seriesCount = dedupItems.count { it.mediaType == MediaType.TV_SERIES }
+            movieCount = movieCount,
+            seriesCount = seriesCount
         )
     }
 
-    /**
-     * Parses a CircleFTP post list item (`singleVideo` -> MOVIE, `series` -> TV_SERIES).
-     * Filters out games/software/archives (`singleFile`, `multiFile`).
-     */
-    private fun parseCircleFtpSummaryItem(
-        server: BdixServerEntity,
-        apiBase: String,
-        uploadsBase: String,
-        obj: JsonObject
-    ): MediaItemEntity? {
-        val postId = obj["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return null
-        val typeStr = obj["type"]?.jsonPrimitive?.content?.trim().orEmpty()
-
-        val mediaType = when (typeStr.lowercase()) {
-            "singlevideo", "movie" -> MediaType.MOVIE
-            "series", "tv" -> MediaType.TV_SERIES
-            "singlefile", "multifile", "software", "game" -> return null
-            else -> {
-                if (obj["content"] is JsonArray) MediaType.TV_SERIES else MediaType.MOVIE
-            }
+    private fun hasUsableCircleContent(obj: JsonObject): Boolean {
+        val el = obj["content"] ?: return false
+        if (el is JsonNull) return false
+        if (el is JsonArray) return el.isNotEmpty()
+        if (el is JsonPrimitive) {
+            val s = el.content.trim()
+            return s.isNotBlank() && !s.equals("null", ignoreCase = true) &&
+                (s.startsWith("http", true) || s.startsWith("/"))
         }
-
-        val rawTitle = obj["title"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-            ?: obj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-            ?: return null
-
-        val yearStr = obj["year"]?.jsonPrimitive?.content.orEmpty()
-        val year = Regex("""\d{4}""").find(yearStr)?.value?.toIntOrNull()
-        val quality = obj["quality"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-        val imageRaw = obj["image"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-            ?: obj["imageSm"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-        val posterUrl = imageRaw?.let { img ->
-            val full = if (img.startsWith("http", true)) img else "$uploadsBase${img.trimStart('/')}"
-            BdixNetworkFactory.normalizeMediaUrl(full)
-        }
-        val overview = obj["metaData"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-        val categories = obj["categories"]?.jsonArray
-            ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content?.trim() }
-            ?.filter { it.isNotBlank() }
-            .orEmpty()
-
-        val rating = obj["imdbRating"]?.jsonPrimitive?.doubleOrNull
-            ?: obj["rating"]?.jsonPrimitive?.doubleOrNull
-        val parsed = MediaMetadataParser.parse(rawTitle, "${categories.joinToString("/")}/$rawTitle", rating)
-        val genres = categories
-            .filterNot { it.equals("movies", true) || it.equals("series", true) || it.equals("tv series", true) }
-            .ifEmpty { parsed.genres }
-            .distinct()
-            .ifEmpty { listOf("Uncategorized") }
-
-        val itemId = MediaMetadataParser.deterministicId(server.id, "circleftp", postId)
-        val postApiUrl = "$apiBase/posts/$postId"
-
-        return MediaItemEntity(
-            id = itemId,
-            serverId = server.id,
-            serverName = server.name,
-            title = parsed.cleanTitle.ifBlank { rawTitle },
-            originalFileName = rawTitle,
-            mediaType = mediaType,
-            streamUrl = postApiUrl, // Resolved live via /api/posts/{id} if not already replaced by direct video link
-            folderUrl = postApiUrl,
-            remotePostId = postId,
-            posterUrl = posterUrl,
-            language = parsed.language,
-            genres = genres.joinToString(", "),
-            primaryGenre = genres.first(),
-            releaseYear = year ?: parsed.releaseYear,
-            imdbRating = rating ?: parsed.imdbRating,
-            imdbId = parsed.imdbId,
-            overview = overview,
-            quality = quality ?: parsed.quality
-        )
-    }
-
-    private fun parseCircleFtpDetailIntoResult(
-        server: BdixServerEntity,
-        apiBase: String,
-        uploadsBase: String,
-        baseItem: MediaItemEntity,
-        postObj: JsonObject
-    ): PostDetailResult? {
-        val rawTitle = postObj["title"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-            ?: postObj["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-            ?: baseItem.originalFileName
-        val quality = postObj["quality"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: baseItem.quality
-        val overview = postObj["metaData"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: baseItem.overview
-        val imageRaw = postObj["image"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-            ?: postObj["imageSm"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-        val posterUrl = imageRaw?.let { img ->
-            val full = if (img.startsWith("http", true)) img else "$uploadsBase${img.trimStart('/')}"
-            BdixNetworkFactory.normalizeMediaUrl(full)
-        } ?: baseItem.posterUrl
-        val categories = postObj["categories"]?.jsonArray
-            ?.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.content?.trim() }
-            ?.filter { it.isNotBlank() }
-            .orEmpty()
-        val parsed = MediaMetadataParser.parse(rawTitle, "${categories.joinToString("/")}/$rawTitle", baseItem.imdbRating)
-        val genres = categories
-            .filterNot { it.equals("movies", true) || it.equals("series", true) || it.equals("tv series", true) }
-            .ifEmpty { baseItem.genreList() }
-            .distinct()
-            .ifEmpty { listOf("Uncategorized") }
-
-        val content = postObj["content"]
-        if (content is JsonArray) {
-            val episodes = mutableListOf<EpisodeEntity>()
-            content.forEachIndexed { sIdx, sEl ->
-                val sObj = sEl.jsonObject
-                val seasonName = sObj["seasonName"]?.jsonPrimitive?.content.orEmpty()
-                val seasonNum = Regex("""(?i)(?:season|s)\s*(\d{1,2})""").find(seasonName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: (sIdx + 1)
-                val epArr = sObj["episodes"]?.jsonArray ?: return@forEachIndexed
-                epArr.forEachIndexed { eIdx, eEl ->
-                    val epObj = eEl.jsonObject
-                    val link = epObj["link"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
-                    val normalizedLink = resolveCircleLink(apiBase, link)
-                    val epTitleRaw = epObj["title"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
-                        ?: "Episode ${eIdx + 1}"
-                    val parsedEp = MediaMetadataParser.parse(epTitleRaw, normalizedLink)
-                    val epNum = parsedEp.episodeNumber ?: (eIdx + 1)
-                    episodes += EpisodeEntity(
-                        id = MediaMetadataParser.deterministicId(baseItem.id, "s$seasonNum", "e$epNum", normalizedLink),
-                        mediaItemId = baseItem.id,
-                        serverId = server.id,
-                        seasonNumber = seasonNum,
-                        episodeNumber = epNum,
-                        title = epTitleRaw,
-                        streamUrl = normalizedLink,
-                        fileName = runCatching { URLDecoder.decode(normalizedLink.substringAfterLast('/'), "UTF-8") }.getOrDefault(epTitleRaw),
-                        quality = parsedEp.quality ?: quality
-                    )
-                }
-            }
-            if (episodes.isEmpty()) return null
-            val sortedEps = episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
-            val updated = baseItem.copy(
-                mediaType = MediaType.TV_SERIES,
-                streamUrl = sortedEps.first().streamUrl,
-                posterUrl = posterUrl,
-                overview = overview,
-                quality = quality,
-                language = if (baseItem.language == "Unknown") parsed.language else baseItem.language,
-                genres = genres.joinToString(", "),
-                primaryGenre = genres.first(),
-                seasonCount = sortedEps.map { it.seasonNumber }.distinct().size,
-                episodeCount = sortedEps.size
-            )
-            return PostDetailResult(updated, sortedEps)
-        } else if (content is JsonPrimitive) {
-            val link = content.content.trim()
-            if (link.isBlank()) return null
-            val normalizedLink = resolveCircleLink(apiBase, link)
-            val decodedFile = runCatching { URLDecoder.decode(normalizedLink.substringAfterLast('/'), "UTF-8") }.getOrDefault(rawTitle)
-            val updated = baseItem.copy(
-                mediaType = MediaType.MOVIE,
-                streamUrl = normalizedLink,
-                originalFileName = decodedFile,
-                posterUrl = posterUrl,
-                overview = overview,
-                quality = quality ?: MediaMetadataParser.parse(decodedFile, normalizedLink).quality,
-                language = if (baseItem.language == "Unknown") parsed.language else baseItem.language,
-                genres = genres.joinToString(", "),
-                primaryGenre = genres.first()
-            )
-            return PostDetailResult(updated, emptyList())
-        }
-        return null
-    }
-
-    private fun resolveCircleLink(apiBase: String, rawLink: String): String {
-        val resolved = when {
-            rawLink.startsWith("http://", true) || rawLink.startsWith("https://", true) -> rawLink
-            rawLink.startsWith("//") -> "http:$rawLink"
-            rawLink.startsWith("/") -> "${BdixNetworkFactory.originOf(apiBase).orEmpty()}$rawLink"
-            else -> "${apiBase.removeSuffix("/api")}/$rawLink"
-        }
-        return BdixNetworkFactory.normalizeMediaUrl(resolved)
+        return false
     }
 
     private suspend fun crawlHttpIndex(
@@ -918,24 +966,25 @@ class BdixMediaCrawler(
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return CrawlResult(emptyList(), emptyList(), 0, 0)
             val raw = BdixServerScanner.readCappedString(resp.body, 3 * 1024 * 1024)
-            val root = json.parseToJsonElement(raw).jsonObject
-            val arr = root["Items"]?.jsonArray ?: return CrawlResult(emptyList(), emptyList(), 0, 0)
+            val root = with(CircleFtpApi) { json.parseToJsonElement(raw).asObj() } ?: return CrawlResult(emptyList(), emptyList(), 0, 0)
+            val arr = with(CircleFtpApi) { root["Items"].asArr() } ?: return CrawlResult(emptyList(), emptyList(), 0, 0)
 
             for (el in arr) {
                 currentCoroutineContext().ensureActive()
-                val obj = el.jsonObject
-                val embyId = obj["Id"]?.jsonPrimitive?.content ?: continue
-                val name = obj["Name"]?.jsonPrimitive?.content ?: continue
-                val typeStr = obj["Type"]?.jsonPrimitive?.content ?: "Movie"
+                val obj = with(CircleFtpApi) { el.asObj() } ?: continue
+                val embyId = with(CircleFtpApi) { obj.str("Id") } ?: continue
+                val name = with(CircleFtpApi) { obj.str("Name") } ?: continue
+                val typeStr = with(CircleFtpApi) { obj.str("Type") } ?: "Movie"
                 val mediaType = if (typeStr.equals("Series", ignoreCase = true)) MediaType.TV_SERIES else MediaType.MOVIE
-                val year = obj["ProductionYear"]?.jsonPrimitive?.intOrNull
-                val rating = obj["CommunityRating"]?.jsonPrimitive?.doubleOrNull
-                val overview = obj["Overview"]?.jsonPrimitive?.content
-                val path = obj["Path"]?.jsonPrimitive?.content ?: name
-                val genres = obj["Genres"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content }
-                    ?.ifEmpty { listOf("Uncategorized") } ?: listOf("Uncategorized")
-                val imdbId = obj["ProviderIds"]?.jsonObject?.get("Imdb")?.jsonPrimitive?.content
-                val runtimeMins = obj["RunTimeTicks"]?.jsonPrimitive?.longOrNull?.let { (it / 600_000_000L).toInt() }
+                val year = with(CircleFtpApi) { obj["ProductionYear"].asInt() }
+                val rating = with(CircleFtpApi) { obj["CommunityRating"].asDouble() }
+                val overview = with(CircleFtpApi) { obj.str("Overview") }
+                val path = with(CircleFtpApi) { obj.str("Path") } ?: name
+                val genres = with(CircleFtpApi) {
+                    obj["Genres"].asArr()?.mapNotNull { it.asStr() }
+                }?.ifEmpty { listOf("Uncategorized") } ?: listOf("Uncategorized")
+                val imdbId = with(CircleFtpApi) { obj["ProviderIds"].asObj()?.str("Imdb") }
+                val runtimeMins = with(CircleFtpApi) { obj["RunTimeTicks"].asStr()?.toLongOrNull() }?.let { (it / 600_000_000L).toInt() }
 
                 val parsedHints = MediaMetadataParser.parse(name, path, rating)
                 val tokenQuery = if (!token.isNullOrBlank()) "&api_key=$token" else ""
@@ -1006,9 +1055,9 @@ class BdixMediaCrawler(
                 val req = Request.Builder().url("$cleanBase/Users/AuthenticateByName").header("X-Emby-Authorization", authHeader).post(payload).build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return null
-                    val obj = json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 64 * 1024)).jsonObject
-                    val tok = obj["AccessToken"]?.jsonPrimitive?.content ?: return null
-                    val uid = obj["User"]?.jsonObject?.get("Id")?.jsonPrimitive?.content ?: return null
+                    val obj = with(CircleFtpApi) { json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 64 * 1024)).asObj() } ?: return null
+                    val tok = with(CircleFtpApi) { obj.str("AccessToken") } ?: return null
+                    val uid = with(CircleFtpApi) { obj["User"].asObj()?.str("Id") } ?: return null
                     tok to uid
                 }
             }.getOrNull()
@@ -1019,18 +1068,18 @@ class BdixMediaCrawler(
             val req = Request.Builder().url("$cleanBase/Users/Public").header("X-Emby-Authorization", authHeader).get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
-                val users = json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 64 * 1024)).jsonArray
-                val guest = users.firstOrNull { it.jsonObject["HasPassword"]?.jsonPrimitive?.content == "false" }?.jsonObject
-                    ?: users.firstOrNull()?.jsonObject ?: return null
-                val guestName = guest["Name"]?.jsonPrimitive?.content ?: return null
+                val users = with(CircleFtpApi) { json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 64 * 1024)).asArr() } ?: return null
+                val guest = users.firstOrNull { with(CircleFtpApi) { it.asObj()?.str("HasPassword") == "false" } }?.let { with(CircleFtpApi) { it.asObj() } }
+                    ?: users.firstOrNull()?.let { with(CircleFtpApi) { it.asObj() } } ?: return null
+                val guestName = with(CircleFtpApi) { guest.str("Name") } ?: return null
                 val payload = """{"Username":"$guestName","Pw":""}"""
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
                 val loginReq = Request.Builder().url("$cleanBase/Users/AuthenticateByName").header("X-Emby-Authorization", authHeader).post(payload).build()
                 client.newCall(loginReq).execute().use { loginResp ->
                     if (!loginResp.isSuccessful) return null
-                    val obj = json.parseToJsonElement(BdixServerScanner.readCappedString(loginResp.body, 64 * 1024)).jsonObject
-                    val tok = obj["AccessToken"]?.jsonPrimitive?.content ?: return null
-                    val uid = obj["User"]?.jsonObject?.get("Id")?.jsonPrimitive?.content ?: return null
+                    val obj = with(CircleFtpApi) { json.parseToJsonElement(BdixServerScanner.readCappedString(loginResp.body, 64 * 1024)).asObj() } ?: return null
+                    val tok = with(CircleFtpApi) { obj.str("AccessToken") } ?: return null
+                    val uid = with(CircleFtpApi) { obj["User"].asObj()?.str("Id") } ?: return null
                     tok to uid
                 }
             }
@@ -1058,14 +1107,17 @@ class BdixMediaCrawler(
             val tokenQuery = if (!token.isNullOrBlank()) "&api_key=$token" else ""
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
-                val arr = json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 512 * 1024))
-                    .jsonObject["Items"]?.jsonArray ?: return emptyList()
+                val arr = with(CircleFtpApi) {
+                    json.parseToJsonElement(BdixServerScanner.readCappedString(resp.body, 512 * 1024))
+                        .asObj()?.get("Items").asArr()
+                } ?: return emptyList()
                 arr.mapIndexedNotNull { idx, el ->
-                    val obj = el.jsonObject
-                    val epId = obj["Id"]?.jsonPrimitive?.content ?: return@mapIndexedNotNull null
-                    val seasonNum = obj["ParentIndexNumber"]?.jsonPrimitive?.intOrNull ?: 1
-                    val epNum = obj["IndexNumber"]?.jsonPrimitive?.intOrNull ?: (idx + 1)
-                    val epName = obj["Name"]?.jsonPrimitive?.content ?: "Episode $epNum"
+                    val obj = with(CircleFtpApi) { el.asObj() } ?: return@mapIndexedNotNull null
+                    val epId = with(CircleFtpApi) { obj.str("Id") } ?: return@mapIndexedNotNull null
+                    val seasonNum = with(CircleFtpApi) { obj["ParentIndexNumber"].asInt() } ?: 1
+                    val epNum = with(CircleFtpApi) { obj["IndexNumber"].asInt() } ?: (idx + 1)
+                    val epName = with(CircleFtpApi) { obj.str("Name") } ?: "Episode $epNum"
+                    val fileName = with(CircleFtpApi) { obj.str("Path") }?.substringAfterLast('/') ?: epName
                     EpisodeEntity(
                         id = MediaMetadataParser.deterministicId(serverId, epId),
                         mediaItemId = mediaItemId,
@@ -1074,7 +1126,7 @@ class BdixMediaCrawler(
                         episodeNumber = epNum,
                         title = epName,
                         streamUrl = "$cleanBase/Videos/$epId/stream?static=true$tokenQuery",
-                        fileName = obj["Path"]?.jsonPrimitive?.content?.substringAfterLast('/') ?: epName,
+                        fileName = fileName,
                         quality = "HD"
                     )
                 }

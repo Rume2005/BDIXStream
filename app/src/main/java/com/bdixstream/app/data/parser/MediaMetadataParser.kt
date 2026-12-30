@@ -112,7 +112,7 @@ object MediaMetadataParser {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
-        val fileBase = fileName.substringBeforeLast('.')
+        val fileBase = stripKnownMediaExtension(fileName)
         val parentFolder = if (pathSegments.size >= 2) pathSegments[pathSegments.size - 2] else ""
         val grandParentFolder = if (pathSegments.size >= 3) pathSegments[pathSegments.size - 3] else ""
         val combinedContext = "$decodedPath $fileBase"
@@ -282,6 +282,18 @@ object MediaMetadataParser {
         s = s.replace(Regex("""\s{2,}"""), " ").trim()
 
         return s
+    }
+
+    private val MEDIA_EXTENSIONS = setOf(
+        "mkv", "mp4", "avi", "mov", "wmv", "flv", "webm", "m4v", "ts", "m2ts", "mpg", "mpeg", "3gp", "vob",
+        "srt", "vtt", "ass", "ssa", "sub", "mka", "ac3", "aac", "mp3", "flac", "dts", "ogg", "m4a"
+    )
+
+    private fun stripKnownMediaExtension(input: String): String {
+        val lastDot = input.lastIndexOf('.')
+        if (lastDot <= 0 || lastDot >= input.length - 1) return input
+        val ext = input.substring(lastDot + 1).lowercase()
+        return if (ext in MEDIA_EXTENSIONS) input.substring(0, lastDot) else input
     }
 
     fun deterministicId(vararg parts: String): String {

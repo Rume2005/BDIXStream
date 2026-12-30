@@ -60,8 +60,11 @@ interface BdixServerDao {
     @Query("DELETE FROM bdix_servers WHERE id = :serverId")
     suspend fun deleteServer(serverId: String)
 
-    @Query("UPDATE bdix_servers SET movieCount = :movies, seriesCount = :series, lastSyncedAt = :syncedAt WHERE id = :serverId")
+    @Query("UPDATE bdix_servers SET movieCount = :movies, seriesCount = :series, lastSyncedAt = :syncedAt, lastError = NULL WHERE id = :serverId")
     suspend fun updateServerCounts(serverId: String, movies: Int, series: Int, syncedAt: Long)
+
+    @Query("UPDATE bdix_servers SET lastError = :error WHERE id = :serverId")
+    suspend fun updateServerSyncError(serverId: String, error: String?)
 }
 
 @Dao

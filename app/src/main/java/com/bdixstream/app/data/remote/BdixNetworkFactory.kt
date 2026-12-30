@@ -22,7 +22,7 @@ import javax.net.ssl.X509TrustManager
 object BdixNetworkFactory {
 
     const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
     private val PERCENT_ENCODED_REGEX = Regex("""%[0-9A-Fa-f]{2}""")
 
@@ -100,15 +100,16 @@ object BdixNetworkFactory {
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
-            .addInterceptor(bdixHeaderInterceptor(addReferer = false))
+            .addInterceptor(bdixHeaderInterceptor(isStreaming = false))
         applyLenientSsl(builder)
         return builder.build()
     }
 
     /**
      * Dedicated OkHttpClient for ExoPlayer media streaming from BDIX servers:
-     * HTTP/1.1, Referer matching host origin, lenient TLS for self-signed BDIX IPs,
-     * and bounded connection pool to minimize memory footprint.
+     * - HTTP/1.1 + Accept-Encoding: identity for clean Content-Length and byte-range seeking
+     * - Clean browser User-Agent (no forced Referer on CircleFTP file nodes; same-origin Referer on DhakaFlix/FTPBD)
+     * - Lenient TLS for self-signed BDIX IPs and bounded connection pool for low RAM
      */
     fun createStreamingClient(): OkHttpClient {
         val builder = OkHttpClient.Builder()
@@ -120,12 +121,12 @@ object BdixNetworkFactory {
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
-            .addInterceptor(bdixHeaderInterceptor(addReferer = true))
+            .addInterceptor(bdixHeaderInterceptor(isStreaming = true))
         applyLenientSsl(builder)
         return builder.build()
     }
 
-    private fun bdixHeaderInterceptor(addReferer: Boolean): Interceptor = Interceptor { chain ->
+    private fun bdixHeaderInterceptor(isStreaming: Boolean): Interceptor = Interceptor { chain ->
         val original = chain.request()
         val reqBuilder = original.newBuilder()
         if (original.header("User-Agent") == null) {
@@ -134,10 +135,14 @@ object BdixNetworkFactory {
         if (original.header("Accept") == null) {
             reqBuilder.header("Accept", "*/*")
         }
-        if (addReferer && original.header("Referer") == null) {
+        if (isStreaming) {
+            if (original.header("Accept-Encoding") == null) {
+                reqBuilder.header("Accept-Encoding", "identity")
+            }
             val url = original.url
             val isLocalhost = url.host == "127.0.0.1" || url.host == "localhost"
-            if (!isLocalhost) {
+            val isCircleFtp = CircleFtpApi.isCircleFtpHost(url.host)
+            if (!isLocalhost && !isCircleFtp && original.header("Referer") == null) {
                 val defaultPort = (url.scheme == "http" && url.port == 80) ||
                     (url.scheme == "https" && url.port == 443)
                 val portPart = if (defaultPort) "" else ":${url.port}"

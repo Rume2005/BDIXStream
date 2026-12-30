@@ -273,6 +273,8 @@ private fun BdixStreamAppRoot(
                 val genres by viewModel.availableGenres.collectAsState()
                 val years by viewModel.availableYears.collectAsState()
                 val serverBanner by viewModel.activeServerBanner.collectAsState()
+                val isLoadingMore by viewModel.isLoadingMoreMovies.collectAsState()
+                val hasMore by viewModel.hasMoreMovies.collectAsState()
 
                 CatalogGridScreen(
                     screenTitle = "Movies",
@@ -286,6 +288,9 @@ private fun BdixStreamAppRoot(
                     availableYears = years,
                     serverBanner = serverBanner,
                     isLiveSearching = false,
+                    isLoadingMore = isLoadingMore,
+                    canLoadMore = hasMore && serverBanner.onlineCount > 0,
+                    onLoadMore = viewModel::loadMoreMovies,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
                     onServerPillClick = { navController.navigate("servers") },
@@ -332,6 +337,8 @@ private fun BdixStreamAppRoot(
                 val genres by viewModel.availableGenres.collectAsState()
                 val years by viewModel.availableYears.collectAsState()
                 val serverBanner by viewModel.activeServerBanner.collectAsState()
+                val isLoadingMore by viewModel.isLoadingMoreSeries.collectAsState()
+                val hasMore by viewModel.hasMoreSeries.collectAsState()
 
                 CatalogGridScreen(
                     screenTitle = "TV Series",
@@ -345,6 +352,9 @@ private fun BdixStreamAppRoot(
                     availableYears = years,
                     serverBanner = serverBanner,
                     isLiveSearching = false,
+                    isLoadingMore = isLoadingMore,
+                    canLoadMore = hasMore && serverBanner.onlineCount > 0,
+                    onLoadMore = viewModel::loadMoreSeries,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
                     onServerPillClick = { navController.navigate("servers") },
