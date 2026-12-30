@@ -109,15 +109,44 @@ data class EnrichProgress(
     val isFinished: Boolean = false
 )
 
+@Serializable
+enum class ThemeMode(val label: String) {
+    SYSTEM("System Default"),
+    LIGHT("Light"),
+    DARK("Dark")
+}
+
+@Serializable
+enum class DynamicColorSchemeOption(
+    val label: String,
+    val primaryHex: Long,
+    val softHex: Long,
+    val accentHex: Long
+) {
+    CRIMSON_CINEMA("Crimson & Gold", 0xFFE50914, 0xFFFF3B5C, 0xFFF5C518),
+    OCEAN_SAPPHIRE("Ocean & Cyan", 0xFF2563EB, 0xFF60A5FA, 0xFF06B6D4),
+    EMERALD_PULSE("Emerald & Mint", 0xFF059669, 0xFF34D399, 0xFF2DD4BF),
+    ROYAL_AMETHYST("Amethyst & Pink", 0xFF7C3AED, 0xFFA78BFA, 0xFFEC4899),
+    SUNSET_BLAZE("Sunset & Amber", 0xFFEA580C, 0xFFFB923C, 0xFFF59E0B),
+    ROSE_CORAL("Rose & Coral", 0xFFE11D48, 0xFFFB7185, 0xFFFDA4AF),
+    WALLPAPER("Material You", 0xFF3B82F6, 0xFF60A5FA, 0xFF10B981)
+}
+
 @Immutable
 data class AppSettings(
     val omdbApiKey: String = "",
     val tmdbApiKey: String = "",
     val enableTvMazeEnrichment: Boolean = true,
-    val autoConnectLowestLatency: Boolean = true,
+    val autoConnectLowestLatency: Boolean = false,
     val activeServerId: String = "",
     val probeTimeoutMs: Int = 2200,
     val maxCrawlDepth: Int = 3,
     val maxItemsPerServer: Int = 200,
-    val defaultPlaybackSpeed: Float = 1.0f
+    val defaultPlaybackSpeed: Float = 1.0f,
+    /** 0 = Auto (Max supported up to 144Hz); otherwise target Hz (60, 90, 120, 144) */
+    val preferredRefreshRateHz: Int = 0,
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val amoledPitchBlack: Boolean = false,
+    val dynamicThemeEnabled: Boolean = false,
+    val dynamicColorOption: DynamicColorSchemeOption = DynamicColorSchemeOption.CRIMSON_CINEMA
 )

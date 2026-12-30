@@ -59,6 +59,8 @@ class BdixRepository(
     val serversFlow: Flow<List<BdixServerEntity>> = serverDao.observeAllServers()
     val allMediaFlow: Flow<List<MediaItemEntity>> = mediaDao.observeAllMedia()
     val continueWatchingFlow: Flow<List<MediaItemEntity>> = mediaDao.observeContinueWatching()
+    val watchHistoryFlow: Flow<List<MediaItemEntity>> = mediaDao.observeWatchHistory()
+    val watchLaterFlow: Flow<List<MediaItemEntity>> = mediaDao.observeWatchLater()
     val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
 
     fun observeMediaById(id: String): Flow<MediaItemEntity?> = mediaDao.observeMediaById(id)
@@ -208,6 +210,8 @@ class BdixRepository(
                     id = item.id,
                     title = item.title,
                     isFavorite = item.isFavorite,
+                    isWatchLater = item.isWatchLater,
+                    watchLaterAddedAt = item.watchLaterAddedAt,
                     lastPlayedAt = item.lastPlayedAt,
                     lastPositionMs = item.lastPositionMs,
                     durationMs = item.durationMs,
@@ -302,6 +306,8 @@ class BdixRepository(
                     id = old.id, // Preserve existing/preloaded primary key to avoid duplicate rows
                     title = if (old.imdbId != null && old.overview != null) old.title else item.title,
                     isFavorite = old.isFavorite,
+                    isWatchLater = old.isWatchLater,
+                    watchLaterAddedAt = old.watchLaterAddedAt,
                     lastPlayedAt = old.lastPlayedAt,
                     lastPositionMs = old.lastPositionMs,
                     durationMs = old.durationMs,
@@ -393,6 +399,14 @@ class BdixRepository(
 
     suspend fun toggleFavorite(mediaId: String, favorite: Boolean) = withContext(Dispatchers.IO) {
         mediaDao.setFavorite(mediaId, favorite)
+    }
+
+    suspend fun toggleWatchLater(mediaId: String, watchLater: Boolean) = withContext(Dispatchers.IO) {
+        mediaDao.setWatchLater(mediaId, watchLater, if (watchLater) System.currentTimeMillis() else null)
+    }
+
+    suspend fun clearWatchHistory() = withContext(Dispatchers.IO) {
+        mediaDao.clearWatchHistory()
     }
 
     suspend fun savePlaybackProgress(

@@ -3,10 +3,9 @@ package com.bdixstream.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,13 +14,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,8 +29,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,13 +40,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -58,44 +58,82 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.bdixstream.app.data.local.EpisodeEntity
 import com.bdixstream.app.data.local.MediaItemEntity
+import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.MediaType
+import com.bdixstream.app.data.model.ThemeMode
 import com.bdixstream.app.player.PlayerActivity
 import com.bdixstream.app.ui.DisplayRefreshRateHelper
 import com.bdixstream.app.ui.RefreshRateInfo
 import com.bdixstream.app.ui.components.CastBottomSheet
 import com.bdixstream.app.ui.screens.CatalogGridScreen
 import com.bdixstream.app.ui.screens.HomeScreen
+import com.bdixstream.app.ui.screens.MeScreen
 import com.bdixstream.app.ui.screens.MediaDetailScreen
-import com.bdixstream.app.ui.screens.SettingsScreen
 import com.bdixstream.app.ui.theme.BdixColors
 import com.bdixstream.app.ui.theme.BdixStreamTheme
 import com.bdixstream.app.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 
 /**
- * 6-item sleek bottom navigation bar:
- * 1. Home | 2. Movies | 3. Search (highlighted center) | 4. TV Series | 5. TV Shows | 6. Settings
+ * Clean 4-item bottom navigation panel:
+ * 1. Home | 2. Movies | 3. TV Series | 4. Me (Watch History, Watch Later, Settings & App Info)
+ * Search lives in the top-right corner beside Cast.
  */
 private sealed class BottomTab(val route: String, val label: String, val icon: ImageVector) {
     data object Home : BottomTab("home", "Home", Icons.Default.Home)
     data object Movies : BottomTab("movies", "Movies", Icons.Default.Movie)
-    data object Search : BottomTab("search", "Search", Icons.Default.Search)
-    data object TvSeries : BottomTab("tv_series", "Series", Icons.Default.Tv)
-    data object TvShows : BottomTab("tv_shows", "TV Shows", Icons.Default.LiveTv)
-    data object Settings : BottomTab("settings", "Settings", Icons.Default.Settings)
+    data object TvSeries : BottomTab("tv_series", "TV Series", Icons.Default.Tv)
+    data object Me : BottomTab("me", "Me", Icons.Default.Person)
 }
+
+private const val ROUTE_SEARCH = "search"
 
 class MainActivity : ComponentActivity() {
 
     private var refreshRateInfo by mutableStateOf(RefreshRateInfo(60, 60))
+    private var preferredRefreshRateHz by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        refreshRateInfo = DisplayRefreshRateHelper.unlockUpTo144Hz(this)
+        refreshRateInfo = DisplayRefreshRateHelper.applyRefreshRate(this, preferredRefreshRateHz)
         val appContainer = (application as BdixStreamApplication).container
 
         setContent {
-            BdixStreamTheme {
+            val settings by appContainer.settingsStore.settingsFlow.collectAsState(initial = AppSettings())
+
+            LaunchedEffect(settings.preferredRefreshRateHz) {
+                preferredRefreshRateHz = settings.preferredRefreshRateHz
+                refreshRateInfo = DisplayRefreshRateHelper.applyRefreshRate(
+                    this@MainActivity,
+                    settings.preferredRefreshRateHz
+                )
+            }
+
+            val systemDark = isSystemInDarkTheme()
+            val isDarkTheme = when (settings.themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+            }
+
+            BdixStreamTheme(
+                themeMode = settings.themeMode,
+                amoledPitchBlack = settings.amoledPitchBlack,
+                dynamicThemeEnabled = settings.dynamicThemeEnabled,
+                dynamicColorOption = settings.dynamicColorOption
+            ) {
+                val bgArgb = BdixColors.Background.toArgb()
+                val surfaceArgb = BdixColors.Surface.toArgb()
+                SideEffect {
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor = bgArgb
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = surfaceArgb
+                    val controller = WindowInsetsControllerCompat(window, window.decorView)
+                    controller.isAppearanceLightStatusBars = !isDarkTheme
+                    controller.isAppearanceLightNavigationBars = !isDarkTheme
+                }
+
                 val vm: MainViewModel = viewModel(
                     factory = MainViewModel.Factory(appContainer.repository)
                 )
@@ -110,7 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshRateInfo = DisplayRefreshRateHelper.unlockUpTo144Hz(this)
+        refreshRateInfo = DisplayRefreshRateHelper.applyRefreshRate(this, preferredRefreshRateHz)
     }
 }
 
@@ -144,6 +182,12 @@ private fun BdixStreamAppRoot(
         pendingCastUrl = streamUrl
         showCastSheet = true
         scope.launch { appContainer.castManager.discoverDevices() }
+    }
+
+    fun openSearchScreen() {
+        navController.navigate(ROUTE_SEARCH) {
+            launchSingleTop = true
+        }
     }
 
     fun launchBuiltInPlayer(item: MediaItemEntity, episode: EpisodeEntity? = null) {
@@ -181,10 +225,8 @@ private fun BdixStreamAppRoot(
         listOf(
             BottomTab.Home,
             BottomTab.Movies,
-            BottomTab.Search,
             BottomTab.TvSeries,
-            BottomTab.TvShows,
-            BottomTab.Settings
+            BottomTab.Me
         )
     }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -197,61 +239,46 @@ private fun BdixStreamAppRoot(
         bottomBar = {
             if (showBottomBar) {
                 Surface(color = BdixColors.Surface, tonalElevation = 0.dp) {
-                    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                    ) {
                         HorizontalDivider(color = BdixColors.SurfaceBorder, thickness = 0.75.dp)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceAround,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
                             tabs.forEach { tab ->
                                 val selected = currentRoute == tab.route
-                                val isCenterSearch = tab == BottomTab.Search
-
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(CircleShape)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable { navigateToTab(tab.route) }
-                                        .padding(vertical = 4.dp)
+                                        .padding(vertical = 5.dp)
                                 ) {
-                                    if (isCenterSearch) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .background(if (selected) BdixColors.Crimson else BdixColors.SurfaceElevated)
-                                        ) {
-                                            Icon(
-                                                imageVector = tab.icon,
-                                                contentDescription = tab.label,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    } else {
-                                        Icon(
-                                            imageVector = tab.icon,
-                                            contentDescription = tab.label,
-                                            tint = if (selected) BdixColors.CrimsonSoft else BdixColors.TextSecondary,
-                                            modifier = Modifier.size(21.dp)
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = tab.label,
-                                            color = if (selected) BdixColors.CrimsonSoft else BdixColors.TextSecondary,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Clip
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                        tint = if (selected) BdixColors.Crimson else BdixColors.TextSecondary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = tab.label,
+                                        color = if (selected) BdixColors.Crimson else BdixColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -282,20 +309,20 @@ private fun BdixStreamAppRoot(
                     isBusySyncing = crawlProgress != null,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
+                    onSearchClick = { openSearchScreen() },
                     onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
                     onOpenDetail = { item -> navController.navigate("detail/${item.id}") },
                     onPlayNow = { item -> launchBuiltInPlayer(item) },
                     onQuickSelectLanguage = { lang ->
                         viewModel.applyQuickLanguageToSearch(lang)
-                        navigateToTab(BottomTab.Search.route)
+                        openSearchScreen()
                     },
                     onQuickSelectGenre = { genre ->
                         viewModel.applyQuickGenreToSearch(genre)
-                        navigateToTab(BottomTab.Search.route)
+                        openSearchScreen()
                     },
                     onOpenMoviesTab = { navigateToTab(BottomTab.Movies.route) },
-                    onOpenSeriesTab = { navigateToTab(BottomTab.TvSeries.route) },
-                    onOpenTvShowsTab = { navigateToTab(BottomTab.TvShows.route) }
+                    onOpenSeriesTab = { navigateToTab(BottomTab.TvSeries.route) }
                 )
             }
 
@@ -325,39 +352,9 @@ private fun BdixStreamAppRoot(
                     onLoadMore = viewModel::loadMoreMovies,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
+                    onSearchClick = { openSearchScreen() },
                     onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
                     onUpdateFilter = viewModel::updateMoviesFilter,
-                    onOpenDetail = { item -> navController.navigate("detail/${item.id}") }
-                )
-            }
-
-            composable(BottomTab.Search.route) {
-                val results by viewModel.filteredSearch.collectAsState()
-                val filter by viewModel.searchFilter.collectAsState()
-                val languages by viewModel.availableLanguages.collectAsState()
-                val genres by viewModel.availableGenres.collectAsState()
-                val years by viewModel.availableYears.collectAsState()
-                val serverBanner by viewModel.activeServerBanner.collectAsState()
-                val isLiveSearching by viewModel.isLiveSearching.collectAsState()
-                val liveSearchNote by viewModel.liveSearchNote.collectAsState()
-
-                CatalogGridScreen(
-                    screenTitle = "Search CircleFTP",
-                    fixedMediaType = null,
-                    showSearchBar = true,
-                    items = results,
-                    filter = filter,
-                    availableLanguages = languages,
-                    availableGenres = genres,
-                    availableYears = years,
-                    serverBanner = serverBanner,
-                    isLiveSearching = isLiveSearching,
-                    liveSearchNote = liveSearchNote,
-                    onSubmitSearch = viewModel::submitLiveSearchNow,
-                    isCastConnected = castState.connectedDevice != null,
-                    onCastClick = { openCastSheet() },
-                    onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
-                    onUpdateFilter = viewModel::updateSearchFilter,
                     onOpenDetail = { item -> navController.navigate("detail/${item.id}") }
                 )
             }
@@ -388,64 +385,72 @@ private fun BdixStreamAppRoot(
                     onLoadMore = viewModel::loadMoreSeries,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
+                    onSearchClick = { openSearchScreen() },
                     onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
                     onUpdateFilter = viewModel::updateSeriesFilter,
                     onOpenDetail = { item -> navController.navigate("detail/${item.id}") }
                 )
             }
 
-            composable(BottomTab.TvShows.route) {
-                val tvShows by viewModel.filteredTvShows.collectAsState()
-                val filter by viewModel.tvShowsFilter.collectAsState()
+            composable(BottomTab.Me.route) {
+                val watchHistory by viewModel.watchHistory.collectAsState()
+                val watchLater by viewModel.watchLater.collectAsState()
+                val settings by viewModel.settings.collectAsState()
+                val serverBanner by viewModel.activeServerBanner.collectAsState()
+                val enrichProgress by viewModel.enrichProgress.collectAsState()
+                val crawlProgress by viewModel.crawlProgress.collectAsState()
+
+                MeScreen(
+                    watchHistory = watchHistory,
+                    watchLater = watchLater,
+                    settings = settings,
+                    refreshRateInfo = refreshRateInfo,
+                    serverBanner = serverBanner,
+                    enrichProgress = enrichProgress,
+                    isBusySyncing = crawlProgress != null,
+                    isCastConnected = castState.connectedDevice != null,
+                    onSearchClick = { openSearchScreen() },
+                    onCastClick = { openCastSheet() },
+                    onOpenDetail = { item -> navController.navigate("detail/${item.id}") },
+                    onPlayNow = { item -> launchBuiltInPlayer(item) },
+                    onRemoveWatchLater = viewModel::toggleWatchLater,
+                    onClearWatchHistory = viewModel::clearWatchHistory,
+                    onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
+                    onUpdateSettings = viewModel::updateSettings,
+                    onEnrichNow = viewModel::enrichLibraryMetadata,
+                    onResetCatalog = viewModel::resetAndReseedCatalog
+                )
+            }
+
+            composable(ROUTE_SEARCH) {
+                val results by viewModel.filteredSearch.collectAsState()
+                val filter by viewModel.searchFilter.collectAsState()
                 val languages by viewModel.availableLanguages.collectAsState()
                 val genres by viewModel.availableGenres.collectAsState()
                 val years by viewModel.availableYears.collectAsState()
                 val serverBanner by viewModel.activeServerBanner.collectAsState()
-                val isLoadingMore by viewModel.isLoadingMoreTvShows.collectAsState()
-                val hasMore by viewModel.hasMoreTvShows.collectAsState()
+                val isLiveSearching by viewModel.isLiveSearching.collectAsState()
+                val liveSearchNote by viewModel.liveSearchNote.collectAsState()
 
                 CatalogGridScreen(
-                    screenTitle = "TV Shows",
-                    fixedMediaType = MediaType.TV_SHOW,
-                    showSearchBar = false,
-                    items = tvShows,
+                    screenTitle = "Search",
+                    fixedMediaType = null,
+                    showSearchBar = true,
+                    items = results,
                     filter = filter,
                     availableLanguages = languages,
                     availableGenres = genres,
                     availableYears = years,
                     serverBanner = serverBanner,
-                    isLiveSearching = false,
-                    isLoadingMore = isLoadingMore,
-                    canLoadMore = hasMore,
-                    onLoadMore = viewModel::loadMoreTvShows,
+                    isLiveSearching = isLiveSearching,
+                    liveSearchNote = liveSearchNote,
+                    onSubmitSearch = viewModel::submitLiveSearchNow,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
+                    onBackClick = { navController.popBackStack() },
                     onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
-                    onUpdateFilter = viewModel::updateTvShowsFilter,
+                    onUpdateFilter = viewModel::updateSearchFilter,
                     onOpenDetail = { item -> navController.navigate("detail/${item.id}") }
-                )
-            }
-
-            composable(BottomTab.Settings.route) {
-                val settings by viewModel.settings.collectAsState()
-                val serverBanner by viewModel.activeServerBanner.collectAsState()
-                val diagnostics by viewModel.networkDiagnostics.collectAsState()
-                val enrichProgress by viewModel.enrichProgress.collectAsState()
-                val crawlProgress by viewModel.crawlProgress.collectAsState()
-
-                SettingsScreen(
-                    settings = settings,
-                    refreshRateInfo = refreshRateInfo,
-                    serverBanner = serverBanner,
-                    diagnostics = diagnostics,
-                    enrichProgress = enrichProgress,
-                    isBusySyncing = crawlProgress != null,
-                    isCastConnected = castState.connectedDevice != null,
-                    onCastClick = { openCastSheet() },
-                    onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
-                    onUpdateSettings = viewModel::updateSettings,
-                    onEnrichNow = viewModel::enrichLibraryMetadata,
-                    onResetCatalog = viewModel::resetAndReseedCatalog
                 )
             }
 
@@ -471,6 +476,7 @@ private fun BdixStreamAppRoot(
                     onBack = { navController.popBackStack() },
                     onCastClick = { title, url -> openCastSheet(title, url) },
                     onToggleFavorite = viewModel::toggleFavorite,
+                    onToggleWatchLater = viewModel::toggleWatchLater,
                     onPlayMedia = { item -> launchBuiltInPlayer(item) },
                     onPlayEpisode = { item, ep -> launchBuiltInPlayer(item, ep) }
                 )

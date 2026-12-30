@@ -76,14 +76,14 @@ fun HomeScreen(
     isBusySyncing: Boolean,
     isCastConnected: Boolean,
     onCastClick: () -> Unit,
+    onSearchClick: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit,
     onPlayNow: (MediaItemEntity) -> Unit,
     onQuickSelectLanguage: (String) -> Unit,
     onQuickSelectGenre: (String) -> Unit,
     onOpenMoviesTab: () -> Unit,
-    onOpenSeriesTab: () -> Unit,
-    onOpenTvShowsTab: () -> Unit
+    onOpenSeriesTab: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -97,6 +97,7 @@ fun HomeScreen(
             isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
             onServerPillClick = onRefreshCircleFtp,
+            onSearchClick = onSearchClick,
             onCastClick = onCastClick
         )
 
@@ -270,29 +271,6 @@ fun HomeScreen(
                 }
             }
 
-            // TV Shows Rail
-            if (sections.tvShows.isNotEmpty()) {
-                item(key = "shows_rail", contentType = "rail") {
-                    SectionHeader(
-                        title = "TV Shows (${sections.totalTvShowCount})",
-                        actionLabel = "All Shows",
-                        onActionClick = onOpenTvShowsTab
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(sections.tvShows, key = { "show_${it.id}" }, contentType = { "poster" }) { item ->
-                            MediaPosterCard(
-                                item = item,
-                                onClick = { onOpenDetail(item) },
-                                modifier = Modifier.width(122.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
             // Latest Releases Rail
             if (sections.latestReleases.isNotEmpty()) {
                 item(key = "latest_rail", contentType = "rail") {
@@ -454,7 +432,7 @@ private fun EmptyLibraryCard(
             Text("Loading CircleFTP Catalog...", color = BdixColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text(
-                "Fetching Movies, TV Series & TV Shows directly from http://new.circleftp.net/.",
+                "Fetching Movies & TV Series directly from http://new.circleftp.net/.",
                 color = BdixColors.TextSecondary,
                 fontSize = 13.sp
             )

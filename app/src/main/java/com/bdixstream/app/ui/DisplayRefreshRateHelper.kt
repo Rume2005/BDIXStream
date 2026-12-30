@@ -3,49 +3,63 @@ package com.bdixstream.app.ui
 import android.app.Activity
 import android.os.Build
 import android.view.Display
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class RefreshRateInfo(
     val activeHz: Int,
-    val maxSupportedHz: Int
+    val maxSupportedHz: Int,
+    val supportedHzOptions: List<Int> = listOf(60)
 )
 
 /**
- * Unlocks the highest supported display refresh rate up to 144Hz (e.g., 144Hz / 120Hz / 90Hz)
- * at the device's native physical resolution on Android devices that default apps to 60Hz.
+ * Applies the user's chosen display refresh rate (Auto Max up to 144Hz, or 60/90/120/144Hz)
+ * at the device's native physical resolution.
  */
 object DisplayRefreshRateHelper {
 
     private const val MAX_TARGET_HZ = 144.5f
 
-    fun unlockUpTo144Hz(activity: Activity): RefreshRateInfo {
-        val display = getCurrentDisplay(activity) ?: return RefreshRateInfo(60, 60)
+    fun unlockUpTo144Hz(activity: Activity): RefreshRateInfo =
+        applyRefreshRate(activity, preferredHz = 0)
+
+    fun applyRefreshRate(activity: Activity, preferredHz: Int): RefreshRateInfo {
+        val display = getCurrentDisplay(activity) ?: return RefreshRateInfo(60, 60, listOf(60))
         val currentMode = display.mode
         val supportedModes = display.supportedModes
 
-        // Keep native resolution to avoid blurry scaling while picking highest refresh rate <= 144Hz
         val sameResModes = supportedModes.filter {
             it.physicalWidth == currentMode.physicalWidth &&
                 it.physicalHeight == currentMode.physicalHeight
         }.ifEmpty { supportedModes.toList() }
 
-        val bestMode = sameResModes
-            .filter { it.refreshRate <= MAX_TARGET_HZ }
-            .maxByOrNull { it.refreshRate }
-            ?: sameResModes.maxByOrNull { it.refreshRate }
-            ?: currentMode
+        val eligibleModes = sameResModes.filter { it.refreshRate <= MAX_TARGET_HZ }
+            .ifEmpty { sameResModes }
+
+        val chosenMode = if (preferredHz <= 0) {
+            eligibleModes.maxByOrNull { it.refreshRate } ?: currentMode
+        } else {
+            eligibleModes.minByOrNull { abs(it.refreshRate - preferredHz.toFloat()) } ?: currentMode
+        }
 
         val params = activity.window.attributes
-        if (params.preferredDisplayModeId != bestMode.modeId || params.preferredRefreshRate != bestMode.refreshRate) {
-            params.preferredDisplayModeId = bestMode.modeId
-            params.preferredRefreshRate = bestMode.refreshRate
+        if (params.preferredDisplayModeId != chosenMode.modeId || params.preferredRefreshRate != chosenMode.refreshRate) {
+            params.preferredDisplayModeId = chosenMode.modeId
+            params.preferredRefreshRate = chosenMode.refreshRate
             activity.window.attributes = params
         }
 
-        val maxHz = sameResModes.maxOfOrNull { it.refreshRate }?.coerceAtMost(144f)?.roundToInt() ?: 60
+        val distinctRates = eligibleModes
+            .map { it.refreshRate.roundToInt() }
+            .distinct()
+            .sorted()
+            .ifEmpty { listOf(60) }
+
+        val maxHz = distinctRates.maxOrNull()?.coerceAtMost(144) ?: 60
         return RefreshRateInfo(
-            activeHz = bestMode.refreshRate.roundToInt(),
-            maxSupportedHz = maxHz
+            activeHz = chosenMode.refreshRate.roundToInt(),
+            maxSupportedHz = maxHz,
+            supportedHzOptions = distinctRates
         )
     }
 

@@ -67,6 +67,14 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val watchHistory: StateFlow<List<MediaItemEntity>> = repository.watchHistoryFlow
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val watchLater: StateFlow<List<MediaItemEntity>> = repository.watchLaterFlow
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val settings: StateFlow<AppSettings> = repository.settingsFlow
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
@@ -79,8 +87,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             ).take(14)
 
             val allMovies = items.filter { it.mediaType == MediaType.MOVIE }
-            val allSeries = items.filter { it.mediaType == MediaType.TV_SERIES }
-            val allShows = items.filter { it.mediaType == MediaType.TV_SHOW }
+            val allSeries = items.filter { it.mediaType == MediaType.TV_SERIES || it.mediaType == MediaType.TV_SHOW }
 
             val moviesTop = allMovies.sortedWith(
                 compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
@@ -88,11 +95,6 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             ).take(14)
 
             val seriesTop = allSeries.sortedWith(
-                compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
-                    .thenByDescending { it.releaseYear ?: 0 }
-            ).take(14)
-
-            val showsTop = allShows.sortedWith(
                 compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
                     .thenByDescending { it.releaseYear ?: 0 }
             ).take(14)
@@ -111,11 +113,11 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
                 topRated = topRated,
                 movies = moviesTop,
                 series = seriesTop,
-                tvShows = showsTop,
+                tvShows = emptyList(),
                 latestReleases = latest,
                 totalMovieCount = allMovies.size,
                 totalSeriesCount = allSeries.size,
-                totalTvShowCount = allShows.size
+                totalTvShowCount = 0
             )
         }
         .flowOn(Dispatchers.Default)
@@ -128,9 +130,6 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     private val _seriesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.TV_SERIES, sortBy = SortOption.IMDB_RATING_DESC))
     val seriesFilter: StateFlow<LibraryFilter> = _seriesFilter.asStateFlow()
 
-    private val _tvShowsFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.TV_SHOW, sortBy = SortOption.IMDB_RATING_DESC))
-    val tvShowsFilter: StateFlow<LibraryFilter> = _tvShowsFilter.asStateFlow()
-
     private val _searchFilter = MutableStateFlow(LibraryFilter(mediaType = null, sortBy = SortOption.IMDB_RATING_DESC))
     val searchFilter: StateFlow<LibraryFilter> = _searchFilter.asStateFlow()
 
@@ -142,21 +141,20 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredSeries: StateFlow<List<MediaItemEntity>> = combine(allMedia, _seriesFilter) { items, f ->
-        LibraryQueryEngine.applyFilterAndSort(items, f.copy(mediaType = MediaType.TV_SERIES))
-    }
-        .flowOn(Dispatchers.Default)
-        .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val filteredTvShows: StateFlow<List<MediaItemEntity>> = combine(allMedia, _tvShowsFilter) { items, f ->
-        LibraryQueryEngine.applyFilterAndSort(items, f.copy(mediaType = MediaType.TV_SHOW))
+        val seriesPool = items.filter { it.mediaType == MediaType.TV_SERIES || it.mediaType == MediaType.TV_SHOW }
+        LibraryQueryEngine.applyFilterAndSort(seriesPool, f.copy(mediaType = null))
     }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val filteredSearch: StateFlow<List<MediaItemEntity>> = combine(allMedia, _searchFilter) { items, f ->
-        LibraryQueryEngine.applyFilterAndSort(items, f)
+        if (f.mediaType == MediaType.TV_SERIES) {
+            val seriesPool = items.filter { it.mediaType == MediaType.TV_SERIES || it.mediaType == MediaType.TV_SHOW }
+            LibraryQueryEngine.applyFilterAndSort(seriesPool, f.copy(mediaType = null))
+        } else {
+            LibraryQueryEngine.applyFilterAndSort(items, f)
+        }
     }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
@@ -201,21 +199,14 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     private val _isLoadingMoreSeries = MutableStateFlow(false)
     val isLoadingMoreSeries: StateFlow<Boolean> = _isLoadingMoreSeries.asStateFlow()
 
-    private val _isLoadingMoreTvShows = MutableStateFlow(false)
-    val isLoadingMoreTvShows: StateFlow<Boolean> = _isLoadingMoreTvShows.asStateFlow()
-
     private val _hasMoreMovies = MutableStateFlow(true)
     val hasMoreMovies: StateFlow<Boolean> = _hasMoreMovies.asStateFlow()
 
     private val _hasMoreSeries = MutableStateFlow(true)
     val hasMoreSeries: StateFlow<Boolean> = _hasMoreSeries.asStateFlow()
 
-    private val _hasMoreTvShows = MutableStateFlow(true)
-    val hasMoreTvShows: StateFlow<Boolean> = _hasMoreTvShows.asStateFlow()
-
     private var nextMoviePage = 2
     private var nextSeriesPage = 2
-    private var nextTvShowPage = 2
 
     private val _isLoadingDetail = MutableStateFlow(false)
     val isLoadingDetail: StateFlow<Boolean> = _isLoadingDetail.asStateFlow()
@@ -288,10 +279,8 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         viewModelScope.launch {
             nextMoviePage = 2
             nextSeriesPage = 2
-            nextTvShowPage = 2
             _hasMoreMovies.value = true
             _hasMoreSeries.value = true
-            _hasMoreTvShows.value = true
 
             val summary = repository.syncCircleFtpDirect { progress ->
                 _crawlProgress.value = if (progress.isFinished) null else progress
@@ -340,20 +329,6 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         }
     }
 
-    fun loadMoreTvShows() {
-        if (_isLoadingMoreTvShows.value || !_hasMoreTvShows.value) return
-        viewModelScope.launch {
-            _isLoadingMoreTvShows.value = true
-            val pageToFetch = nextTvShowPage
-            val (added, hasMore) = runCatching {
-                repository.loadMoreCircleFtpMedia(MediaType.TV_SHOW, pageToFetch)
-            }.getOrDefault(0 to false)
-            nextTvShowPage = pageToFetch + 1
-            _hasMoreTvShows.value = hasMore || added > 0
-            _isLoadingMoreTvShows.value = false
-        }
-    }
-
     fun enrichLibraryMetadata() {
         if (_enrichProgress.value != null && _enrichProgress.value?.isFinished == false) return
         viewModelScope.launch {
@@ -368,6 +343,21 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
 
     fun toggleFavorite(item: MediaItemEntity) {
         viewModelScope.launch { repository.toggleFavorite(item.id, !item.isFavorite) }
+    }
+
+    fun toggleWatchLater(item: MediaItemEntity) {
+        val next = !item.isWatchLater
+        viewModelScope.launch {
+            repository.toggleWatchLater(item.id, next)
+            _snackbarMessage.value = if (next) "Added \"${item.title}\" to Watch Later" else "Removed \"${item.title}\" from Watch Later"
+        }
+    }
+
+    fun clearWatchHistory() {
+        viewModelScope.launch {
+            repository.clearWatchHistory()
+            _snackbarMessage.value = "Watch history cleared"
+        }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
@@ -390,10 +380,6 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
 
     fun updateSeriesFilter(transform: (LibraryFilter) -> LibraryFilter) {
         _seriesFilter.update { transform(it).copy(mediaType = MediaType.TV_SERIES) }
-    }
-
-    fun updateTvShowsFilter(transform: (LibraryFilter) -> LibraryFilter) {
-        _tvShowsFilter.update { transform(it).copy(mediaType = MediaType.TV_SHOW) }
     }
 
     fun updateSearchFilter(transform: (LibraryFilter) -> LibraryFilter) {

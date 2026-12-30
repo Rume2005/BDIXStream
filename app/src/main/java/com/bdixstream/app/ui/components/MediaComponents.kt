@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Icon
@@ -68,8 +70,8 @@ private val PlaceholderPalettes = listOf(
 )
 
 /**
- * Shared top app bar with screen branding/title, optional connected server ping chip,
- * and persistent Cast button in the top-right corner.
+ * Shared top app bar with screen branding/title, optional back arrow, optional status pill,
+ * and persistent top-right Search + Cast buttons.
  */
 @Composable
 fun BdixTopBar(
@@ -78,7 +80,9 @@ fun BdixTopBar(
     serverPillText: String? = null,
     isServerOnline: Boolean = false,
     isCastConnected: Boolean = false,
+    onBackClick: (() -> Unit)? = null,
     onServerPillClick: (() -> Unit)? = null,
+    onSearchClick: (() -> Unit)? = null,
     onCastClick: () -> Unit
 ) {
     Row(
@@ -86,8 +90,18 @@ fun BdixTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(BdixColors.Background)
-            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp)
+            .padding(start = if (onBackClick != null) 4.dp else 16.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)
     ) {
+        if (onBackClick != null) {
+            IconButton(onClick = onBackClick) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = BdixColors.TextPrimary
+                )
+            }
+        }
+
         if (isBrandTitle) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -109,7 +123,9 @@ fun BdixTopBar(
                 text = title,
                 color = BdixColors.TextPrimary,
                 fontSize = 21.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -125,21 +141,32 @@ fun BdixTopBar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                 ) {
                     StatusDot(color = if (isServerOnline) BdixColors.Emerald else BdixColors.Amber)
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         text = serverPillText,
                         color = BdixColors.TextPrimary,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(Modifier.width(4.dp))
+        }
+
+        // Top-right Search icon
+        if (onSearchClick != null) {
+            IconButton(onClick = onSearchClick) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search",
+                    tint = BdixColors.TextPrimary,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
         }
 
         // Top-right Cast button
@@ -148,7 +175,7 @@ fun BdixTopBar(
                 imageVector = if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
                 contentDescription = "Cast to TV",
                 tint = if (isCastConnected) BdixColors.Emerald else BdixColors.TextPrimary,
-                modifier = Modifier.size(23.dp)
+                modifier = Modifier.size(22.dp)
             )
         }
     }
@@ -246,13 +273,11 @@ fun MediaPosterCard(
             ) {
                 val badgeBg = when (item.mediaType) {
                     MediaType.MOVIE -> BdixColors.Crimson
-                    MediaType.TV_SERIES -> BdixColors.SkyBlue
-                    MediaType.TV_SHOW -> BdixColors.ImdbGold
+                    MediaType.TV_SERIES, MediaType.TV_SHOW -> BdixColors.SkyBlue
                 }
                 val badgeText = when (item.mediaType) {
                     MediaType.MOVIE -> "MOVIE"
-                    MediaType.TV_SERIES -> "SERIES"
-                    MediaType.TV_SHOW -> "SHOW"
+                    MediaType.TV_SERIES, MediaType.TV_SHOW -> "SERIES"
                 }
                 val badgeFg = if (item.mediaType == MediaType.MOVIE) Color.White else Color(0xFF07111F)
 

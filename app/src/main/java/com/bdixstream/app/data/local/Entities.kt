@@ -79,6 +79,8 @@ data class MediaItemEntity(
     val seasonCount: Int = 0,
     val episodeCount: Int = 0,
     val isFavorite: Boolean = false,
+    val isWatchLater: Boolean = false,
+    val watchLaterAddedAt: Long? = null,
     val metadataEnriched: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
     val lastPlayedAt: Long? = null,

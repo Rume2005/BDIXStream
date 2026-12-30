@@ -108,7 +108,7 @@ fun CastBottomSheet(
                         Icon(Icons.Default.Tv, contentDescription = null, tint = BdixColors.Emerald)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(castState.connectedDevice.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(castState.connectedDevice.name, color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(
                                 text = castState.activeCastTitle ?: "Connected on Wi-Fi",
                                 color = BdixColors.TextSecondary,

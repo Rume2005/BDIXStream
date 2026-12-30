@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.bdixstream.app.data.model.AppSettings
+import com.bdixstream.app.data.model.DynamicColorSchemeOption
+import com.bdixstream.app.data.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -27,19 +29,36 @@ class SettingsStore(private val context: Context) {
         val MAX_CRAWL_DEPTH = intPreferencesKey("max_crawl_depth")
         val MAX_ITEMS_PER_SERVER = intPreferencesKey("max_items_per_server")
         val DEFAULT_PLAYBACK_SPEED = floatPreferencesKey("default_playback_speed")
+        val PREFERRED_REFRESH_RATE_HZ = intPreferencesKey("preferred_refresh_rate_hz")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val AMOLED_PITCH_BLACK = booleanPreferencesKey("amoled_pitch_black")
+        val DYNAMIC_THEME_ENABLED = booleanPreferencesKey("dynamic_theme_enabled")
+        val DYNAMIC_COLOR_OPTION = stringPreferencesKey("dynamic_color_option")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        val themeMode = prefs[Keys.THEME_MODE]?.let { raw ->
+            runCatching { ThemeMode.valueOf(raw) }.getOrNull()
+        } ?: ThemeMode.DARK
+        val dynamicColor = prefs[Keys.DYNAMIC_COLOR_OPTION]?.let { raw ->
+            runCatching { DynamicColorSchemeOption.valueOf(raw) }.getOrNull()
+        } ?: DynamicColorSchemeOption.CRIMSON_CINEMA
+
         AppSettings(
             omdbApiKey = prefs[Keys.OMDB_API_KEY] ?: "",
             tmdbApiKey = prefs[Keys.TMDB_API_KEY] ?: "",
             enableTvMazeEnrichment = prefs[Keys.ENABLE_TVMAZE] ?: true,
-            autoConnectLowestLatency = prefs[Keys.AUTO_CONNECT_LOWEST_LATENCY] ?: true,
+            autoConnectLowestLatency = prefs[Keys.AUTO_CONNECT_LOWEST_LATENCY] ?: false,
             activeServerId = prefs[Keys.ACTIVE_SERVER_ID] ?: "",
             probeTimeoutMs = prefs[Keys.PROBE_TIMEOUT_MS] ?: 2200,
             maxCrawlDepth = prefs[Keys.MAX_CRAWL_DEPTH] ?: 3,
             maxItemsPerServer = prefs[Keys.MAX_ITEMS_PER_SERVER] ?: 200,
-            defaultPlaybackSpeed = prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f
+            defaultPlaybackSpeed = prefs[Keys.DEFAULT_PLAYBACK_SPEED] ?: 1.0f,
+            preferredRefreshRateHz = prefs[Keys.PREFERRED_REFRESH_RATE_HZ] ?: 0,
+            themeMode = themeMode,
+            amoledPitchBlack = prefs[Keys.AMOLED_PITCH_BLACK] ?: false,
+            dynamicThemeEnabled = prefs[Keys.DYNAMIC_THEME_ENABLED] ?: false,
+            dynamicColorOption = dynamicColor
         )
     }
 
@@ -58,6 +77,11 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.MAX_CRAWL_DEPTH] = updated.maxCrawlDepth.coerceIn(1, 5)
             prefs[Keys.MAX_ITEMS_PER_SERVER] = updated.maxItemsPerServer.coerceIn(50, 800)
             prefs[Keys.DEFAULT_PLAYBACK_SPEED] = updated.defaultPlaybackSpeed.coerceIn(0.5f, 2.0f)
+            prefs[Keys.PREFERRED_REFRESH_RATE_HZ] = updated.preferredRefreshRateHz.coerceIn(0, 144)
+            prefs[Keys.THEME_MODE] = updated.themeMode.name
+            prefs[Keys.AMOLED_PITCH_BLACK] = updated.amoledPitchBlack
+            prefs[Keys.DYNAMIC_THEME_ENABLED] = updated.dynamicThemeEnabled
+            prefs[Keys.DYNAMIC_COLOR_OPTION] = updated.dynamicColorOption.name
         }
     }
 }

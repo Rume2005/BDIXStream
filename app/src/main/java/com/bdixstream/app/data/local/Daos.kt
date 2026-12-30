@@ -75,6 +75,12 @@ interface MediaItemDao {
     @Query("SELECT * FROM media_items WHERE lastPlayedAt IS NOT NULL AND lastPositionMs > 0 ORDER BY lastPlayedAt DESC LIMIT 15")
     fun observeContinueWatching(): Flow<List<MediaItemEntity>>
 
+    @Query("SELECT * FROM media_items WHERE lastPlayedAt IS NOT NULL ORDER BY lastPlayedAt DESC LIMIT 60")
+    fun observeWatchHistory(): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT * FROM media_items WHERE isWatchLater = 1 ORDER BY COALESCE(watchLaterAddedAt, addedAt) DESC")
+    fun observeWatchLater(): Flow<List<MediaItemEntity>>
+
     @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
     fun observeMediaById(id: String): Flow<MediaItemEntity?>
 
@@ -98,6 +104,12 @@ interface MediaItemDao {
 
     @Query("UPDATE media_items SET isFavorite = :favorite WHERE id = :mediaId")
     suspend fun setFavorite(mediaId: String, favorite: Boolean)
+
+    @Query("UPDATE media_items SET isWatchLater = :watchLater, watchLaterAddedAt = :addedAt WHERE id = :mediaId")
+    suspend fun setWatchLater(mediaId: String, watchLater: Boolean, addedAt: Long?)
+
+    @Query("UPDATE media_items SET lastPlayedAt = NULL, lastPositionMs = 0, durationMs = 0")
+    suspend fun clearWatchHistory()
 
     @Query("UPDATE media_items SET lastPlayedAt = :playedAt, lastPositionMs = :positionMs, durationMs = :durationMs WHERE id = :mediaId")
     suspend fun updatePlaybackProgress(mediaId: String, playedAt: Long, positionMs: Long, durationMs: Long)

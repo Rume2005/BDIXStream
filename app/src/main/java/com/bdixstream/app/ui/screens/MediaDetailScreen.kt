@@ -25,14 +25,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,6 +40,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -70,12 +70,6 @@ import com.bdixstream.app.ui.components.ImdbRatingBadge
 import com.bdixstream.app.ui.components.formatBytes
 import com.bdixstream.app.ui.theme.BdixColors
 
-private val DetailScrim = Brush.verticalGradient(
-    0.0f to Color(0x8C000000),
-    0.45f to Color(0x59000000),
-    1.0f to BdixColors.Background
-)
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MediaDetailScreen(
@@ -86,6 +80,7 @@ fun MediaDetailScreen(
     onBack: () -> Unit,
     onCastClick: (title: String, streamUrl: String) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
+    onToggleWatchLater: (MediaItemEntity) -> Unit,
     onPlayMedia: (MediaItemEntity) -> Unit,
     onPlayEpisode: (MediaItemEntity, EpisodeEntity) -> Unit
 ) {
@@ -106,6 +101,15 @@ fun MediaDetailScreen(
     }
 
     val context = LocalContext.current
+    val bgColor = BdixColors.Background
+    val detailScrim = remember(bgColor) {
+        Brush.verticalGradient(
+            0.0f to Color(0x8C000000),
+            0.45f to Color(0x59000000),
+            1.0f to bgColor
+        )
+    }
+
     val seasons = remember(episodes) { episodes.map { it.seasonNumber }.distinct().sorted() }
     var selectedSeason by remember(seasons) { mutableIntStateOf(seasons.firstOrNull() ?: 1) }
     val seasonEpisodes = remember(episodes, selectedSeason) {
@@ -117,9 +121,6 @@ fun MediaDetailScreen(
         if (isEpisodic && episodes.isNotEmpty()) episodes.first().streamUrl
         else media.streamUrl
     }
-
-    val subtitleCount = remember(media.subtitleTracksJson) { media.subtitleTracks().size }
-    val externalAudioCount = remember(media.audioTracksJson) { media.audioTracks().size }
 
     val heroUrl = media.backdropUrl ?: media.posterUrl
     val heroRequest = remember(heroUrl) {
@@ -167,7 +168,7 @@ fun MediaDetailScreen(
                     )
                 }
 
-                Box(modifier = Modifier.fillMaxSize().background(DetailScrim))
+                Box(modifier = Modifier.fillMaxSize().background(detailScrim))
 
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -184,6 +185,17 @@ fun MediaDetailScreen(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IconButton(
+                            onClick = { onToggleWatchLater(media) },
+                            modifier = Modifier.background(Color(0x80000000), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = if (media.isWatchLater) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = "Watch Later",
+                                tint = if (media.isWatchLater) BdixColors.ImdbGold else Color.White
+                            )
+                        }
+
                         IconButton(
                             onClick = { onToggleFavorite(media) },
                             modifier = Modifier.background(Color(0x80000000), CircleShape)
@@ -242,15 +254,14 @@ fun MediaDetailScreen(
                         ) {
                             val typeBg = when (media.mediaType) {
                                 MediaType.MOVIE -> BdixColors.Crimson
-                                MediaType.TV_SERIES -> BdixColors.SkyBlue
-                                MediaType.TV_SHOW -> BdixColors.ImdbGold
+                                MediaType.TV_SERIES, MediaType.TV_SHOW -> BdixColors.SkyBlue
                             }
                             Surface(
                                 color = typeBg,
                                 shape = RoundedCornerShape(5.dp)
                             ) {
                                 Text(
-                                    text = media.mediaType.label.uppercase(),
+                                    text = if (media.mediaType == MediaType.MOVIE) "MOVIE" else "TV SERIES",
                                     color = if (media.mediaType == MediaType.MOVIE) Color.White else Color(0xFF0A0D14),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -274,7 +285,7 @@ fun MediaDetailScreen(
 
                         Text(
                             text = media.title,
-                            color = Color.White,
+                            color = BdixColors.TextPrimary,
                             fontSize = 21.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 2,
@@ -343,90 +354,64 @@ fun MediaDetailScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Built-in Native Play CTA (100% in-app CircleFTP playback, zero external player)
+                // Play + Watch Later action row (clean, no CircleFTP/multi-audio banner)
                 val primaryCta = when {
                     isEpisodic && episodes.isNotEmpty() -> "Play ${episodes.first().episodeCode}"
-                    isLoadingDetail -> "Connecting to CircleFTP..."
-                    media.lastPositionMs > 5_000L -> "Resume Playing"
-                    else -> "Play from CircleFTP"
+                    isLoadingDetail -> "Loading..."
+                    media.lastPositionMs > 5_000L -> "Resume"
+                    else -> "Play Now"
                 }
 
-                Button(
-                    onClick = {
-                        if (isEpisodic && episodes.isNotEmpty()) {
-                            onPlayEpisode(media, episodes.first())
-                        } else {
-                            onPlayMedia(media)
-                        }
-                    },
-                    enabled = !isLoadingDetail || media.mediaType == MediaType.MOVIE,
-                    colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(primaryCta, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                }
-
-                // CircleFTP Source & Multi-Audio/Subtitle Info
-                Spacer(Modifier.height(14.dp))
-                Surface(
-                    color = BdixColors.Surface,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Dns, contentDescription = null, tint = BdixColors.Emerald, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Streams directly from CircleFTP (new.circleftp.net)",
-                                color = BdixColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Text(
-                            text = media.originalFileName,
-                            color = BdixColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Audiotrack, contentDescription = null, tint = BdixColors.SkyBlue, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (externalAudioCount > 0) {
-                                    "Multi-audio + $externalAudioCount FTP audio file(s) selectable in player"
-                                } else {
-                                    "Multi-audio & FTP subtitle auto-detection enabled in player"
-                                },
-                                color = BdixColors.SkyBlue,
-                                fontSize = 11.sp
-                            )
-                        }
-                        if (subtitleCount > 0 || !media.subtitleUrl.isNullOrBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Subtitles, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "${subtitleCount.coerceAtLeast(1)} FTP subtitle file(s) ready",
-                                    color = BdixColors.ImdbGold,
-                                    fontSize = 11.sp
-                                )
+                    Button(
+                        onClick = {
+                            if (isEpisodic && episodes.isNotEmpty()) {
+                                onPlayEpisode(media, episodes.first())
+                            } else {
+                                onPlayMedia(media)
                             }
-                        }
+                        },
+                        enabled = !isLoadingDetail || media.mediaType == MediaType.MOVIE,
+                        colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(primaryCta, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+
+                    OutlinedButton(
+                        onClick = { onToggleWatchLater(media) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (media.isWatchLater) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            contentDescription = null,
+                            tint = if (media.isWatchLater) BdixColors.ImdbGold else BdixColors.TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (media.isWatchLater) "Saved" else "Watch Later",
+                            color = if (media.isWatchLater) BdixColors.ImdbGold else BdixColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1
+                        )
                     }
                 }
 
                 if (!media.overview.isNullOrBlank()) {
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                     Text("Synopsis", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Spacer(Modifier.height(4.dp))
                     Text(text = media.overview, color = BdixColors.TextSecondary, fontSize = 13.sp, lineHeight = 20.sp)
@@ -434,7 +419,7 @@ fun MediaDetailScreen(
             }
         }
 
-        // TV Series & TV Shows Season Tabs & Episodes (live-fetched from CircleFTP)
+        // TV Series Season Tabs & Episodes
         if (isEpisodic) {
             item(key = "episodes_header") {
                 Spacer(Modifier.height(18.dp))
@@ -471,7 +456,7 @@ fun MediaDetailScreen(
                     Spacer(Modifier.height(8.dp))
                 } else if (!isLoadingDetail) {
                     Text(
-                        text = "Tap Play from CircleFTP above to stream directly, or ensure CircleFTP Wi-Fi is connected for multi-episode listing.",
+                        text = "Tap Play Now above to stream, or reopen while connected to BDIX Wi-Fi.",
                         color = BdixColors.TextMuted,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 16.dp)

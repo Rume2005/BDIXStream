@@ -90,6 +90,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -104,25 +105,29 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.bdixstream.app.BdixStreamApplication
 import com.bdixstream.app.data.local.EpisodeEntity
+import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.ExternalTrack
+import com.bdixstream.app.data.model.ThemeMode
 import com.bdixstream.app.data.remote.BdixNetworkFactory
 import com.bdixstream.app.ui.DisplayRefreshRateHelper
 import com.bdixstream.app.ui.components.CastBottomSheet
 import com.bdixstream.app.ui.theme.BdixColors
+import com.bdixstream.app.ui.theme.BdixStreamTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class PlayerActivity : ComponentActivity() {
 
@@ -130,16 +135,21 @@ class PlayerActivity : ComponentActivity() {
     private var mediaId: String = ""
     private var currentEpisodeId: String? = null
     private var seriesEpisodes: List<EpisodeEntity> = emptyList()
+    private var preferredRefreshRateHz: Int = 0
     private val trackJson = Json { ignoreUnknownKeys = true }
 
     @OptIn(UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enterImmersiveMode()
-        DisplayRefreshRateHelper.unlockUpTo144Hz(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val appContainer = (application as BdixStreamApplication).container
+        lifecycleScope.launch {
+            val prefs = appContainer.settingsStore.getSettings()
+            preferredRefreshRateHz = prefs.preferredRefreshRateHz
+            DisplayRefreshRateHelper.applyRefreshRate(this@PlayerActivity, preferredRefreshRateHz)
+        }
         mediaId = intent.getStringExtra(EXTRA_MEDIA_ID).orEmpty()
         currentEpisodeId = intent.getStringExtra(EXTRA_EPISODE_ID)
         val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: "BDIX Stream"
@@ -162,8 +172,8 @@ class PlayerActivity : ComponentActivity() {
 
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
-        val renderersFactory = DefaultRenderersFactory(this)
-            .setEnableDecoderFallback(true)
+        // FFmpeg software audio decoder (EAC3 5.1 / E-AC-3 JOC / AC3 / DTS / TrueHD) + 5.1->Stereo downmix
+        val renderersFactory = BdixRenderersFactory(this)
 
         // Low-RAM bounded load control (16 MB buffer cap)
         val loadControl = DefaultLoadControl.Builder()
@@ -172,13 +182,39 @@ class PlayerActivity : ComponentActivity() {
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        // Allow multi-channel EAC3 5.1 / E-AC-3 JOC / AC3 / DTS tracks to always be selected
+        // and decoded via FFmpeg + downmixed cleanly to Stereo
+        val trackSelector = DefaultTrackSelector(this).apply {
+            parameters = buildUponParameters()
+                .setExceedAudioConstraintsIfNecessary(true)
+                .setExceedRendererCapabilitiesIfNecessary(true)
+                .setAllowAudioMixedChannelCountAdaptiveness(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .build()
+        }
+
         val player = ExoPlayer.Builder(this, renderersFactory)
+            .setTrackSelector(trackSelector)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, true)
             .build()
+
         exoPlayer = player
 
         setContent {
+            val prefs by appContainer.settingsStore.settingsFlow.collectAsState(initial = AppSettings())
+            BdixStreamTheme(
+                themeMode = ThemeMode.DARK,
+                amoledPitchBlack = prefs.amoledPitchBlack,
+                dynamicThemeEnabled = prefs.dynamicThemeEnabled,
+                dynamicColorOption = prefs.dynamicColorOption
+            ) {
             val scope = rememberCoroutineScope()
             val castState by appContainer.castManager.state.collectAsState()
             var showCastSheet by remember { mutableStateOf(false) }
@@ -404,6 +440,8 @@ class PlayerActivity : ComponentActivity() {
                     scope.launch { appContainer.castManager.discoverDevices() }
                 },
                 onEnterPip = { enterPipIfSupported() },
+                onBeginGesture = { beginGestureAdjust() },
+                onEndGesture = { endGestureAdjust() },
                 onAdjustBrightness = { delta -> adjustBrightness(delta) },
                 onAdjustVolume = { delta -> adjustVolume(delta) }
             )
@@ -425,12 +463,16 @@ class PlayerActivity : ComponentActivity() {
                     onDismiss = { showCastSheet = false }
                 )
             }
+            }
         }
     }
 
+    private var gestureVolumeFraction: Float = -1f
+    private var gestureBrightnessFraction: Float = -1f
+
     override fun onResume() {
         super.onResume()
-        DisplayRefreshRateHelper.unlockUpTo144Hz(this)
+        DisplayRefreshRateHelper.applyRefreshRate(this, preferredRefreshRateHz)
     }
 
     override fun onPause() {
@@ -480,23 +522,46 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private fun beginGestureAdjust() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        gestureVolumeFraction = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+
+        val curBright = window.attributes.screenBrightness
+        gestureBrightnessFraction = if (curBright < 0f) 0.5f else curBright.coerceIn(0.05f, 1f)
+    }
+
+    private fun endGestureAdjust() {
+        gestureVolumeFraction = -1f
+        gestureBrightnessFraction = -1f
+    }
+
     private fun adjustBrightness(delta: Float): Float {
+        if (gestureBrightnessFraction < 0f) beginGestureAdjust()
+        gestureBrightnessFraction = (gestureBrightnessFraction + delta).coerceIn(0.05f, 1.0f)
         val lp = window.attributes
-        val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
-        val next = (current + delta).coerceIn(0.05f, 1.0f)
-        lp.screenBrightness = next
+        lp.screenBrightness = gestureBrightnessFraction
         window.attributes = lp
-        return next
+        return gestureBrightnessFraction
     }
 
     private fun adjustVolume(delta: Float): Float {
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val curFraction = curVol.toFloat() / maxVol.toFloat()
-        val nextFraction = (curFraction + delta).coerceIn(0f, 1f)
-        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (nextFraction * maxVol).toInt(), 0)
-        return nextFraction
+        if (gestureVolumeFraction < 0f) {
+            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            gestureVolumeFraction = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+        }
+        gestureVolumeFraction = (gestureVolumeFraction + delta).coerceIn(0f, 1f)
+        val targetStep = (gestureVolumeFraction * maxVol).roundToInt().coerceIn(0, maxVol)
+        if (targetStep > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+        }
+        if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != targetStep) {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+        }
+        return gestureVolumeFraction
     }
 
     companion object {
@@ -557,6 +622,8 @@ private fun BdixCinemaPlayerScreen(
     onNextEpisode: (EpisodeEntity) -> Unit,
     onOpenCast: () -> Unit,
     onEnterPip: () -> Unit,
+    onBeginGesture: () -> Unit,
+    onEndGesture: () -> Unit,
     onAdjustBrightness: (Float) -> Float,
     onAdjustVolume: (Float) -> Float
 ) {
@@ -680,16 +747,21 @@ private fun BdixCinemaPlayerScreen(
                     )
                 }
                 .pointerInput(Unit) {
-                    detectVerticalDragGestures { change, dragAmount ->
-                        val delta = -dragAmount / (size.height.coerceAtLeast(1) * 1.4f)
+                    detectVerticalDragGestures(
+                        onDragStart = { onBeginGesture() },
+                        onDragEnd = { onEndGesture() },
+                        onDragCancel = { onEndGesture() }
+                    ) { change, dragAmount ->
+                        change.consume()
+                        val delta = -dragAmount / (size.height.coerceAtLeast(1) * 0.85f)
                         if (change.position.x < size.width / 2f) {
                             val level = onAdjustBrightness(delta)
                             hudIsBrightness = true
-                            hudMessage = "Brightness ${(level * 100).toInt()}%"
+                            hudMessage = "Brightness ${(level * 100f).roundToInt()}%"
                         } else {
                             val level = onAdjustVolume(delta)
                             hudIsBrightness = false
-                            hudMessage = "Volume ${(level * 100).toInt()}%"
+                            hudMessage = "Volume ${(level * 100f).roundToInt()}%"
                         }
                     }
                 }

@@ -14,8 +14,8 @@ android {
         applicationId = "com.bdixstream.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -73,7 +73,8 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
-    // Media3 ExoPlayer for direct HTTP/HTTPS/HLS/DASH + local FTP proxy streaming
+    // Media3 ExoPlayer + FFmpeg software audio/video decoder (EAC3 5.1, AC3, DTS, TrueHD)
+    implementation(files("libs/nextlib-media3ext-0.8.2.aar"))
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.exoplayer.dash)

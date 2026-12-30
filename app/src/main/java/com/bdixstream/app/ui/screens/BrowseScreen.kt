@@ -106,6 +106,8 @@ fun CatalogGridScreen(
     onLoadMore: (() -> Unit)? = null,
     isCastConnected: Boolean,
     onCastClick: () -> Unit,
+    onSearchClick: (() -> Unit)? = null,
+    onBackClick: (() -> Unit)? = null,
     onRefreshCircleFtp: () -> Unit,
     onUpdateFilter: ((LibraryFilter) -> LibraryFilter) -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit
@@ -138,7 +140,9 @@ fun CatalogGridScreen(
             serverPillText = serverBanner.statusText,
             isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
+            onBackClick = onBackClick,
             onServerPillClick = onRefreshCircleFtp,
+            onSearchClick = onSearchClick,
             onCastClick = onCastClick
         )
 
@@ -156,7 +160,7 @@ fun CatalogGridScreen(
             OutlinedTextField(
                 value = filter.query,
                 onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
-                placeholder = { Text("Search movies, series & TV shows on new.circleftp.net...", color = BdixColors.TextMuted, fontSize = 13.sp) },
+                placeholder = { Text("Search movies & TV series on new.circleftp.net...", color = BdixColors.TextMuted, fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BdixColors.TextSecondary) },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -199,9 +203,9 @@ fun CatalogGridScreen(
                 )
             }
 
-            // 4-way Type toggle in Search tab: All | Movies | Series | TV Shows
+            // 3-way Type toggle in Search screen: All | Movies | TV Series
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -210,7 +214,7 @@ fun CatalogGridScreen(
                     label = "All",
                     selected = filter.mediaType == null,
                     onClick = { onUpdateFilter { it.copy(mediaType = null) } },
-                    modifier = Modifier.weight(0.8f)
+                    modifier = Modifier.weight(0.9f)
                 )
                 TypeSegmentChip(
                     label = "Movies",
@@ -219,15 +223,9 @@ fun CatalogGridScreen(
                     modifier = Modifier.weight(1f)
                 )
                 TypeSegmentChip(
-                    label = "Series",
+                    label = "TV Series",
                     selected = filter.mediaType == MediaType.TV_SERIES,
                     onClick = { onUpdateFilter { it.copy(mediaType = MediaType.TV_SERIES) } },
-                    modifier = Modifier.weight(1f)
-                )
-                TypeSegmentChip(
-                    label = "TV Shows",
-                    selected = filter.mediaType == MediaType.TV_SHOW,
-                    onClick = { onUpdateFilter { it.copy(mediaType = MediaType.TV_SHOW) } },
                     modifier = Modifier.weight(1.1f)
                 )
             }
@@ -380,7 +378,7 @@ fun CatalogGridScreen(
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = BdixColors.Surface,
                             labelColor = BdixColors.TextSecondary,
-                            selectedContainerColor = BdixColors.Crimson.copy(alpha = 0.28f),
+                            selectedContainerColor = BdixColors.Crimson,
                             selectedLabelColor = Color.White
                         )
                     )
