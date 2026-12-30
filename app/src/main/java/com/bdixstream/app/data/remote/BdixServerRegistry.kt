@@ -2,34 +2,47 @@ package com.bdixstream.app.data.remote
 
 import com.bdixstream.app.data.local.BdixServerEntity
 import com.bdixstream.app.data.model.ServerProtocol
-import com.bdixstream.app.data.model.ServerStatus
 
 /**
- * Curated registry of Bangladesh BDIX FTP, h5ai (DhakaFlix), CircleFTP REST API,
- * Emby/Jellyfin, and HTTP AutoIndex servers using verified real share roots.
+ * Real-time Bangladesh BDIX FTP/Media server registry — CircleFTP (`http://new.circleftp.net/`)
+ * primary with DhakaFlix, FTPBD, DiscoveryFTP, ICC, Emby/Jellyfin, and custom FTP support.
+ * Zero demo/sandbox entries.
  */
 object BdixServerRegistry {
 
-    const val DEMO_SERVER_ID = "bdix_demo_sandbox"
+    const val CIRCLEFTP_PRIMARY_ID = "circle_ftp_api"
 
     fun defaultServers(): List<BdixServerEntity> = listOf(
+        // Primary: CircleFTP (http://new.circleftp.net/ -> backend REST API on :5000/api)
         BdixServerEntity(
-            id = DEMO_SERVER_ID,
-            name = "BDIX Demo Sandbox",
-            baseUrl = "demo://bdix.local",
-            ispHint = "Built-in Fallback Preview (Auto-hides when BDIX connects)",
-            protocol = ServerProtocol.DEMO_SANDBOX,
-            status = ServerStatus.ONLINE,
-            latencyMs = 999L,
-            resolvedIp = "127.0.0.1",
-            serverSoftware = "BDIXStream Sandbox v1.1",
-            serverBanner = "Sample Bangla, Hindi, English, Korean & Anime Catalog",
-            rootDirectoriesJson = """["English Movies","Hindi Movies","Bangla Movies","TV Series","Korean Drama","South Indian","Anime"]""",
-            isEnabled = true,
-            isCustom = false,
-            isDemo = true
+            id = CIRCLEFTP_PRIMARY_ID,
+            name = "Circle FTP (new.circleftp.net)",
+            baseUrl = "http://new.circleftp.net:5000/api",
+            ispHint = "Circle Network / Carnival / BDIX Peered ISPs",
+            protocol = ServerProtocol.CIRCLEFTP_API
         ),
-        // Verified DhakaFlix (SamOnline) real h5ai share roots
+        BdixServerEntity(
+            id = "circle_ftp_index2",
+            name = "Circle FTP Index 2",
+            baseUrl = "http://index2.circleftp.net/",
+            ispHint = "Circle Network / BDIX Peered ISPs",
+            protocol = ServerProtocol.HTTP_DIRECTORY
+        ),
+        BdixServerEntity(
+            id = "circle_ftp_index1",
+            name = "Circle FTP Index 1",
+            baseUrl = "http://index1.circleftp.net/",
+            ispHint = "Circle Network / BDIX Peered ISPs",
+            protocol = ServerProtocol.HTTP_DIRECTORY
+        ),
+        BdixServerEntity(
+            id = "circle_ftp_ip",
+            name = "Circle FTP Direct (15.1.1.1)",
+            baseUrl = "http://15.1.1.1/",
+            ispHint = "Circle Network / Local BDIX",
+            protocol = ServerProtocol.HTTP_DIRECTORY
+        ),
+        // DhakaFlix (SamOnline) real h5ai share roots
         BdixServerEntity(
             id = "dhakaflix_14",
             name = "DhakaFlix Hindi & Bangla S14",
@@ -63,28 +76,6 @@ object BdixServerRegistry {
             name = "SamOnline FTP Main S4",
             baseUrl = "http://172.16.50.4/",
             ispHint = "SamOnline / BDIX Peered ISPs",
-            protocol = ServerProtocol.HTTP_DIRECTORY
-        ),
-        // Verified CircleFTP REST API endpoint (port 5000)
-        BdixServerEntity(
-            id = "circle_ftp_api",
-            name = "Circle FTP (API)",
-            baseUrl = "http://new.circleftp.net:5000/api",
-            ispHint = "Circle Network / Carnival / BDIX",
-            protocol = ServerProtocol.CIRCLEFTP_API
-        ),
-        BdixServerEntity(
-            id = "circle_ftp_index2",
-            name = "Circle FTP Index 2",
-            baseUrl = "http://index2.circleftp.net/",
-            ispHint = "Circle Network / BDIX Peered ISPs",
-            protocol = ServerProtocol.HTTP_DIRECTORY
-        ),
-        BdixServerEntity(
-            id = "circle_ftp_ip",
-            name = "Circle FTP Direct (15.1.1.1)",
-            baseUrl = "http://15.1.1.1/",
-            ispHint = "Circle Network / Local BDIX",
             protocol = ServerProtocol.HTTP_DIRECTORY
         ),
         BdixServerEntity(

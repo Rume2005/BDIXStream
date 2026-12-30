@@ -49,8 +49,9 @@ import androidx.navigation.navArgument
 import com.bdixstream.app.data.local.EpisodeEntity
 import com.bdixstream.app.data.local.MediaItemEntity
 import com.bdixstream.app.data.model.MediaType
-import com.bdixstream.app.player.ExternalPlayerLauncher
 import com.bdixstream.app.player.PlayerActivity
+import com.bdixstream.app.ui.DisplayRefreshRateHelper
+import com.bdixstream.app.ui.RefreshRateInfo
 import com.bdixstream.app.ui.components.CastBottomSheet
 import com.bdixstream.app.ui.screens.CatalogGridScreen
 import com.bdixstream.app.ui.screens.HomeScreen
@@ -75,8 +76,12 @@ private sealed class BottomTab(val route: String, val label: String, val icon: I
 }
 
 class MainActivity : ComponentActivity() {
+
+    private var refreshRateInfo by mutableStateOf(RefreshRateInfo(60, 60))
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        refreshRateInfo = DisplayRefreshRateHelper.unlockUpTo144Hz(this)
         val appContainer = (application as BdixStreamApplication).container
 
         setContent {
@@ -84,23 +89,32 @@ class MainActivity : ComponentActivity() {
                 val vm: MainViewModel = viewModel(
                     factory = MainViewModel.Factory(appContainer.repository)
                 )
-                BdixStreamAppRoot(viewModel = vm, appContainer = appContainer)
+                BdixStreamAppRoot(
+                    viewModel = vm,
+                    appContainer = appContainer,
+                    refreshRateInfo = refreshRateInfo
+                )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshRateInfo = DisplayRefreshRateHelper.unlockUpTo144Hz(this)
     }
 }
 
 @Composable
 private fun BdixStreamAppRoot(
     viewModel: MainViewModel,
-    appContainer: AppContainer
+    appContainer: AppContainer,
+    refreshRateInfo: RefreshRateInfo
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Only collect lightweight root-level states here to avoid recomposing the whole app on scan/crawl ticks!
     val snackbarMessage by viewModel.snackbarMessage.collectAsState()
     val castState by appContainer.castManager.state.collectAsState()
     var showCastSheet by remember { mutableStateOf(false) }
@@ -122,47 +136,32 @@ private fun BdixStreamAppRoot(
         scope.launch { appContainer.castManager.discoverDevices() }
     }
 
-    fun launchPlayback(item: MediaItemEntity, episode: EpisodeEntity? = null) {
+    fun launchBuiltInPlayer(item: MediaItemEntity, episode: EpisodeEntity? = null) {
         val streamUrl = episode?.streamUrl ?: item.streamUrl
-        val subUrl = episode?.subtitleUrl ?: item.subtitleUrl
+        val subTracksJson = episode?.subtitleTracksJson ?: item.subtitleTracksJson
+        val audioTracksJson = episode?.audioTracksJson ?: item.audioTracksJson
         val subLabel = episode?.let { "${it.episodeCode} • ${it.title}" } ?: item.language
         val startPos = episode?.lastPositionMs ?: item.lastPositionMs
         val quality = episode?.quality ?: item.quality
 
-        if (viewModel.settings.value.preferExternalPlayer) {
-            scope.launch {
-                val resolved = appContainer.repository.resolvePlayableStream(streamUrl, subUrl)
-                val finalUrl = if (resolved.playableUrl.startsWith("ftp://", ignoreCase = true)) {
-                    appContainer.ftpProxy.registerFtpUrl(resolved.playableUrl)
-                } else resolved.playableUrl
-                ExternalPlayerLauncher.openExternal(
-                    context = context,
-                    streamUrl = finalUrl,
-                    title = if (episode != null) "${item.title} - ${episode.episodeCode}" else item.title,
-                    subtitleUrl = resolved.subtitleUrl
-                )
-            }
-        } else {
-            val intent = PlayerActivity.createIntent(
-                context = context,
-                mediaId = item.id,
-                title = item.title,
-                streamUrl = streamUrl,
-                subtitleText = subLabel,
-                subtitleUrl = subUrl,
-                episodeId = episode?.id,
-                startPositionMs = startPos,
-                quality = quality
-            )
-            context.startActivity(intent)
-        }
+        val intent = PlayerActivity.createIntent(
+            context = context,
+            mediaId = item.id,
+            title = item.title,
+            streamUrl = streamUrl,
+            subtitleText = subLabel,
+            subtitleTracksJson = subTracksJson,
+            audioTracksJson = audioTracksJson,
+            episodeId = episode?.id,
+            startPositionMs = startPos,
+            quality = quality
+        )
+        context.startActivity(intent)
     }
 
     fun navigateToTab(route: String) {
         navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
-            }
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
         }
@@ -201,12 +200,7 @@ private fun BdixStreamAppRoot(
                                             .clip(CircleShape)
                                             .background(if (selected) BdixColors.Crimson else BdixColors.SurfaceElevated)
                                     ) {
-                                        Icon(
-                                            imageVector = tab.icon,
-                                            contentDescription = tab.label,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
-                                        )
+                                        Icon(tab.icon, contentDescription = tab.label, tint = Color.White, modifier = Modifier.size(22.dp))
                                     }
                                 } else {
                                     Icon(tab.icon, contentDescription = tab.label)
@@ -257,7 +251,7 @@ private fun BdixStreamAppRoot(
                     onServerPillClick = { navController.navigate("servers") },
                     onRefreshAutoSync = { viewModel.runAutoScanAndSync(silent = false) },
                     onOpenDetail = { item -> navController.navigate("detail/${item.id}") },
-                    onPlayNow = { item -> launchPlayback(item) },
+                    onPlayNow = { item -> launchBuiltInPlayer(item) },
                     onQuickSelectLanguage = { lang ->
                         viewModel.applyQuickLanguageToSearch(lang)
                         navigateToTab(BottomTab.Search.route)
@@ -291,6 +285,7 @@ private fun BdixStreamAppRoot(
                     availableGenres = genres,
                     availableYears = years,
                     serverBanner = serverBanner,
+                    isLiveSearching = false,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
                     onServerPillClick = { navController.navigate("servers") },
@@ -307,6 +302,7 @@ private fun BdixStreamAppRoot(
                 val genres by viewModel.availableGenres.collectAsState()
                 val years by viewModel.availableYears.collectAsState()
                 val serverBanner by viewModel.activeServerBanner.collectAsState()
+                val isLiveSearching by viewModel.isLiveSearching.collectAsState()
 
                 CatalogGridScreen(
                     screenTitle = "Search",
@@ -319,6 +315,7 @@ private fun BdixStreamAppRoot(
                     availableGenres = genres,
                     availableYears = years,
                     serverBanner = serverBanner,
+                    isLiveSearching = isLiveSearching,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
                     onServerPillClick = { navController.navigate("servers") },
@@ -347,6 +344,7 @@ private fun BdixStreamAppRoot(
                     availableGenres = genres,
                     availableYears = years,
                     serverBanner = serverBanner,
+                    isLiveSearching = false,
                     isCastConnected = castState.connectedDevice != null,
                     onCastClick = { openCastSheet() },
                     onServerPillClick = { navController.navigate("servers") },
@@ -365,6 +363,7 @@ private fun BdixStreamAppRoot(
 
                 SettingsScreen(
                     settings = settings,
+                    refreshRateInfo = refreshRateInfo,
                     serverBanner = serverBanner,
                     diagnostics = diagnostics,
                     enrichProgress = enrichProgress,
@@ -373,7 +372,6 @@ private fun BdixStreamAppRoot(
                     onCastClick = { openCastSheet() },
                     onOpenServersManager = { navController.navigate("servers") },
                     onReScanAndSync = { viewModel.runAutoScanAndSync(silent = false) },
-                    onToggleDemoServer = viewModel::toggleDemoServer,
                     onUpdateSettings = viewModel::updateSettings,
                     onEnrichNow = viewModel::enrichLibraryMetadata,
                     onClearMediaCache = viewModel::clearAllMediaCache
@@ -415,29 +413,25 @@ private fun BdixStreamAppRoot(
                 arguments = listOf(navArgument("mediaId") { type = NavType.StringType })
             ) { entry ->
                 val mediaId = entry.arguments?.getString("mediaId").orEmpty()
+                LaunchedEffect(mediaId) {
+                    viewModel.loadRealTimeDetails(mediaId)
+                }
                 val media by remember(mediaId) { viewModel.observeMediaById(mediaId) }
                     .collectAsState(initial = null)
                 val episodes by remember(mediaId) { viewModel.observeEpisodes(mediaId) }
                     .collectAsState(initial = emptyList())
+                val isLoadingDetail by viewModel.isLoadingDetail.collectAsState()
 
                 MediaDetailScreen(
                     media = media,
                     episodes = episodes,
+                    isLoadingDetail = isLoadingDetail,
                     isCastConnected = castState.connectedDevice != null,
                     onBack = { navController.popBackStack() },
                     onCastClick = { title, url -> openCastSheet(title, url) },
                     onToggleFavorite = viewModel::toggleFavorite,
-                    onPlayMedia = { item -> launchPlayback(item) },
-                    onPlayEpisode = { item, ep -> launchPlayback(item, ep) },
-                    onOpenExternal = { title, url, sub ->
-                        scope.launch {
-                            val resolved = appContainer.repository.resolvePlayableStream(url, sub)
-                            val finalUrl = if (resolved.playableUrl.startsWith("ftp://", ignoreCase = true)) {
-                                appContainer.ftpProxy.registerFtpUrl(resolved.playableUrl)
-                            } else resolved.playableUrl
-                            ExternalPlayerLauncher.openExternal(context, finalUrl, title, resolved.subtitleUrl)
-                        }
-                    }
+                    onPlayMedia = { item -> launchBuiltInPlayer(item) },
+                    onPlayEpisode = { item, ep -> launchBuiltInPlayer(item, ep) }
                 )
             }
         }
@@ -463,14 +457,6 @@ private fun BdixStreamAppRoot(
             },
             onStopCast = { scope.launch { appContainer.castManager.stopCasting() } },
             onOpenSystemCast = { appContainer.castManager.openAndroidSystemCast(context) },
-            onOpenExternalCast = {
-                val url = pendingCastUrl ?: return@CastBottomSheet
-                val title = pendingCastTitle ?: "BDIX Stream"
-                scope.launch {
-                    val resolved = appContainer.repository.resolvePlayableStream(url)
-                    appContainer.castManager.openExternalCastApp(context, title, resolved.playableUrl)
-                }
-            },
             onDismiss = { showCastSheet = false }
         )
     }

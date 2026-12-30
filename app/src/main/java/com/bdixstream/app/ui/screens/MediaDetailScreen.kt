@@ -25,7 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Dns
@@ -35,12 +35,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -81,13 +81,13 @@ private val DetailScrim = Brush.verticalGradient(
 fun MediaDetailScreen(
     media: MediaItemEntity?,
     episodes: List<EpisodeEntity>,
+    isLoadingDetail: Boolean,
     isCastConnected: Boolean,
     onBack: () -> Unit,
     onCastClick: (title: String, streamUrl: String) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
     onPlayMedia: (MediaItemEntity) -> Unit,
-    onPlayEpisode: (MediaItemEntity, EpisodeEntity) -> Unit,
-    onOpenExternal: (title: String, streamUrl: String, subtitleUrl: String?) -> Unit
+    onPlayEpisode: (MediaItemEntity, EpisodeEntity) -> Unit
 ) {
     if (media == null) {
         Box(
@@ -96,7 +96,11 @@ fun MediaDetailScreen(
                 .fillMaxSize()
                 .background(BdixColors.Background)
         ) {
-            Text("Media item not found", color = BdixColors.TextSecondary)
+            if (isLoadingDetail) {
+                CircularProgressIndicator(color = BdixColors.Crimson)
+            } else {
+                Text("Media item not found", color = BdixColors.TextSecondary)
+            }
         }
         return
     }
@@ -112,6 +116,9 @@ fun MediaDetailScreen(
         if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) episodes.first().streamUrl
         else media.streamUrl
     }
+
+    val subtitleCount = remember(media.subtitleTracksJson) { media.subtitleTracks().size }
+    val externalAudioCount = remember(media.audioTracksJson) { media.audioTracks().size }
 
     val heroUrl = media.backdropUrl ?: media.posterUrl
     val heroRequest = remember(heroUrl) {
@@ -143,7 +150,6 @@ fun MediaDetailScreen(
             .background(BdixColors.Background),
         contentPadding = PaddingValues(bottom = 32.dp)
     ) {
-        // Backdrop + Poster Header
         item(key = "detail_hero") {
             Box(
                 modifier = Modifier
@@ -162,7 +168,6 @@ fun MediaDetailScreen(
 
                 Box(modifier = Modifier.fillMaxSize().background(DetailScrim))
 
-                // Top Bar with Back, Favorite, and Top-Right Cast button
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -202,7 +207,6 @@ fun MediaDetailScreen(
                     }
                 }
 
-                // Bottom Poster + Title
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     modifier = Modifier
@@ -289,7 +293,6 @@ fun MediaDetailScreen(
             }
         }
 
-        // Metadata Specs, Actions & Server Info
         item(key = "detail_meta") {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                 Spacer(Modifier.height(8.dp))
@@ -334,46 +337,35 @@ fun MediaDetailScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    val primaryCta = when {
-                        media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty() -> "Play ${episodes.first().episodeCode}"
-                        media.lastPositionMs > 5_000L -> "Resume Movie"
-                        else -> "Play Movie"
-                    }
-
-                    Button(
-                        onClick = {
-                            if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) {
-                                onPlayEpisode(media, episodes.first())
-                            } else {
-                                onPlayMedia(media)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(primaryCta, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    }
-
-                    OutlinedButton(
-                        onClick = { onOpenExternal(media.title, primaryStreamUrl, media.subtitleUrl) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.height(46.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("VLC / MX", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                // Built-in Native Play CTA (100% in-app, zero external player)
+                val primaryCta = when {
+                    media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty() -> "Play ${episodes.first().episodeCode}"
+                    media.mediaType == MediaType.TV_SERIES && isLoadingDetail -> "Loading Episodes..."
+                    media.lastPositionMs > 5_000L -> "Resume Movie"
+                    else -> "Play Now"
                 }
 
+                Button(
+                    onClick = {
+                        if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) {
+                            onPlayEpisode(media, episodes.first())
+                        } else {
+                            onPlayMedia(media)
+                        }
+                    },
+                    enabled = !isLoadingDetail || media.mediaType == MediaType.MOVIE,
+                    colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(primaryCta, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+
+                // Connected BDIX Server & Multi-Audio/Subtitle Info
                 Spacer(Modifier.height(14.dp))
                 Surface(
                     color = BdixColors.Surface,
@@ -382,18 +374,17 @@ fun MediaDetailScreen(
                         .fillMaxWidth()
                         .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Dns, contentDescription = null, tint = BdixColors.Emerald, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Hosted on ${media.serverName}",
+                                text = "Live from ${media.serverName}",
                                 color = BdixColors.TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
-                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = media.originalFileName,
                             color = BdixColors.TextMuted,
@@ -401,12 +392,28 @@ fun MediaDetailScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (!media.subtitleUrl.isNullOrBlank()) {
-                            Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Audiotrack, contentDescription = null, tint = BdixColors.SkyBlue, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (externalAudioCount > 0) {
+                                    "Multi-audio + $externalAudioCount FTP audio file(s) selectable in player"
+                                } else {
+                                    "Multi-audio & FTP subtitle auto-detection enabled in player"
+                                },
+                                color = BdixColors.SkyBlue,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (subtitleCount > 0 || !media.subtitleUrl.isNullOrBlank()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Subtitles, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Auto-detected BDIX subtitle track ready", color = BdixColors.ImdbGold, fontSize = 11.sp)
+                                Text(
+                                    text = "${subtitleCount.coerceAtLeast(1)} FTP subtitle file(s) ready",
+                                    color = BdixColors.ImdbGold,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                     }
@@ -421,44 +428,55 @@ fun MediaDetailScreen(
             }
         }
 
-        // TV Series Season Tabs & Episodes
-        if (media.mediaType == MediaType.TV_SERIES && episodes.isNotEmpty()) {
+        // TV Series Season Tabs & Episodes (with live loading indicator while fetching CircleFTP post details)
+        if (media.mediaType == MediaType.TV_SERIES) {
             item(key = "episodes_header") {
                 Spacer(Modifier.height(18.dp))
-                Text(
-                    text = "Episodes",
-                    color = BdixColors.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 16.dp)
-                )
-                Spacer(Modifier.height(8.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(seasons, key = { "season_$it" }) { sNum ->
-                        FilterChip(
-                            selected = selectedSeason == sNum,
-                            onClick = { selectedSeason = sNum },
-                            label = { Text("Season $sNum", fontWeight = FontWeight.SemiBold) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = BdixColors.Surface,
-                                labelColor = BdixColors.TextSecondary,
-                                selectedContainerColor = BdixColors.Crimson,
-                                selectedLabelColor = Color.White
-                            )
-                        )
+                    Text("Episodes", color = BdixColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    if (isLoadingDetail) {
+                        Spacer(Modifier.width(10.dp))
+                        CircularProgressIndicator(color = BdixColors.ImdbGold, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                if (seasons.isNotEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(seasons, key = { "season_$it" }) { sNum ->
+                            FilterChip(
+                                selected = selectedSeason == sNum,
+                                onClick = { selectedSeason = sNum },
+                                label = { Text("Season $sNum", fontWeight = FontWeight.SemiBold) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = BdixColors.Surface,
+                                    labelColor = BdixColors.TextSecondary,
+                                    selectedContainerColor = BdixColors.Crimson,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                } else if (!isLoadingDetail) {
+                    Text(
+                        text = "No episode links returned yet — ensure you are on BDIX Wi-Fi and reopen.",
+                        color = BdixColors.TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
             }
 
             items(seasonEpisodes, key = { it.id }, contentType = { "episode" }) { ep ->
                 EpisodeRowItem(
                     episode = ep,
-                    onPlay = { onPlayEpisode(media, ep) },
-                    onExternal = { onOpenExternal("${media.title} - ${ep.episodeCode}", ep.streamUrl, ep.subtitleUrl) }
+                    onPlay = { onPlayEpisode(media, ep) }
                 )
             }
         }
@@ -468,8 +486,7 @@ fun MediaDetailScreen(
 @Composable
 private fun EpisodeRowItem(
     episode: EpisodeEntity,
-    onPlay: () -> Unit,
-    onExternal: () -> Unit
+    onPlay: () -> Unit
 ) {
     Surface(
         color = BdixColors.Surface,
@@ -521,9 +538,6 @@ private fun EpisodeRowItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                IconButton(onClick = onExternal) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "External Player", tint = BdixColors.TextSecondary, modifier = Modifier.size(18.dp))
                 }
             }
 

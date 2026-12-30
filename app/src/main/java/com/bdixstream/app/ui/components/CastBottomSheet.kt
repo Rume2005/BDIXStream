@@ -13,10 +13,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Button
@@ -52,7 +52,6 @@ fun CastBottomSheet(
     onSelectAndCast: (CastDevice) -> Unit,
     onStopCast: () -> Unit,
     onOpenSystemCast: () -> Unit,
-    onOpenExternalCast: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -79,21 +78,12 @@ fun CastBottomSheet(
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = "Cast to TV",
-                        color = BdixColors.TextPrimary,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("Cast to TV", color = BdixColors.TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 }
 
                 IconButton(onClick = onRefreshDevices, enabled = !castState.isDiscovering) {
                     if (castState.isDiscovering) {
-                        CircularProgressIndicator(
-                            color = BdixColors.ImdbGold,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        CircularProgressIndicator(color = BdixColors.ImdbGold, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
                         Icon(Icons.Default.Refresh, contentDescription = "Scan TVs", tint = BdixColors.TextSecondary)
                     }
@@ -101,16 +91,11 @@ fun CastBottomSheet(
             }
 
             if (!castState.statusMessage.isNullOrBlank()) {
-                Text(
-                    text = castState.statusMessage,
-                    color = BdixColors.TextSecondary,
-                    fontSize = 12.sp
-                )
+                Text(text = castState.statusMessage, color = BdixColors.TextSecondary, fontSize = 12.sp)
             }
 
             Spacer(Modifier.height(12.dp))
 
-            // Connected TV Control Strip
             if (castState.connectedDevice != null) {
                 Surface(
                     color = BdixColors.SurfaceElevated,
@@ -119,19 +104,11 @@ fun CastBottomSheet(
                         .fillMaxWidth()
                         .border(1.dp, BdixColors.Emerald.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(12.dp)
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
                         Icon(Icons.Default.Tv, contentDescription = null, tint = BdixColors.Emerald)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = castState.connectedDevice.name,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
+                            Text(castState.connectedDevice.name, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Text(
                                 text = castState.activeCastTitle ?: "Connected on Wi-Fi",
                                 color = BdixColors.TextSecondary,
@@ -150,14 +127,8 @@ fun CastBottomSheet(
                 Spacer(Modifier.height(12.dp))
             }
 
-            // Discovered Wi-Fi Smart TVs & Chromecast Devices
             if (castState.devices.isNotEmpty()) {
-                Text(
-                    text = "Available Devices on Wi-Fi",
-                    color = BdixColors.ImdbGold,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Text("Available Devices on Wi-Fi", color = BdixColors.ImdbGold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     castState.devices.forEach { dev ->
@@ -167,22 +138,11 @@ fun CastBottomSheet(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(
-                                    1.dp,
-                                    if (isConnected) BdixColors.Emerald else BdixColors.SurfaceBorder,
-                                    RoundedCornerShape(12.dp)
-                                )
+                                .border(1.dp, if (isConnected) BdixColors.Emerald else BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
                                 .clickable { onSelectAndCast(dev) }
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Tv,
-                                    contentDescription = null,
-                                    tint = if (isConnected) BdixColors.Emerald else BdixColors.SkyBlue
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
+                                Icon(Icons.Default.Tv, contentDescription = null, tint = if (isConnected) BdixColors.Emerald else BdixColors.SkyBlue)
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(dev.name, color = BdixColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -201,31 +161,15 @@ fun CastBottomSheet(
                 Spacer(Modifier.height(14.dp))
             }
 
-            // System Wireless Display + External Cast App Shortcuts
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Button(
+                onClick = onOpenSystemCast,
+                colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Button(
-                    onClick = onOpenSystemCast,
-                    colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.ScreenShare, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Wireless Display", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-
-                if (!activeStreamUrl.isNullOrBlank() && !activeTitle.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = onOpenExternalCast,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Cast App / VLC", color = Color.White, fontSize = 12.sp)
-                    }
-                }
+                Icon(Icons.AutoMirrored.Filled.ScreenShare, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Android Wireless Display / Smart View", fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
 
             Spacer(Modifier.height(22.dp))

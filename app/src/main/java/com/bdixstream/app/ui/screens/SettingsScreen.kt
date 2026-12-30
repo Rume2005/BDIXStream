@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.EnrichProgress
 import com.bdixstream.app.data.model.NetworkDiagnostics
+import com.bdixstream.app.ui.RefreshRateInfo
 import com.bdixstream.app.ui.components.BdixTopBar
 import com.bdixstream.app.ui.components.StatusDot
 import com.bdixstream.app.ui.theme.BdixColors
@@ -54,6 +56,7 @@ import com.bdixstream.app.ui.viewmodel.ActiveServerBanner
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    refreshRateInfo: RefreshRateInfo,
     serverBanner: ActiveServerBanner,
     diagnostics: NetworkDiagnostics,
     enrichProgress: EnrichProgress?,
@@ -62,7 +65,6 @@ fun SettingsScreen(
     onCastClick: () -> Unit,
     onOpenServersManager: () -> Unit,
     onReScanAndSync: () -> Unit,
-    onToggleDemoServer: (Boolean) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onEnrichNow: () -> Unit,
     onClearMediaCache: () -> Unit
@@ -88,7 +90,7 @@ fun SettingsScreen(
         ) {
             // Auto-Connected BDIX Server Hub Card
             item(key = "bdix_hub") {
-                SettingsCard(title = "BDIX FTP Server Connection (Auto-Selected)") {
+                SettingsCard(title = "Live BDIX FTP Server (Auto-Selected)") {
                     Surface(
                         color = BdixColors.SurfaceElevated,
                         shape = RoundedCornerShape(12.dp),
@@ -116,7 +118,7 @@ fun SettingsScreen(
                                 }
                                 Spacer(Modifier.height(2.dp))
                                 val detailText = buildList {
-                                    serverBanner.activeServer?.latencyMs?.takeIf { !serverBanner.activeServer.isDemo }?.let { add("${it}ms ping") }
+                                    serverBanner.activeServer?.latencyMs?.let { add("${it}ms ping") }
                                     add("${serverBanner.onlineCount}/${serverBanner.totalCount} BDIX online")
                                     diagnostics.ispName?.let { add(it) }
                                 }.joinToString(" • ")
@@ -141,37 +143,36 @@ fun SettingsScreen(
                             Text(if (isBusySyncing) "Syncing..." else "Auto-Scan & Sync", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
 
-                        OutlinedButton(
-                            onClick = onOpenServersManager,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
+                        OutlinedButton(onClick = onOpenServersManager, shape = RoundedCornerShape(10.dp)) {
                             Text("Servers / Add FTP", color = Color.White, fontSize = 12.sp)
                         }
                     }
                 }
             }
 
-            // Demo Sandbox Toggle
-            item(key = "demo_card") {
-                SettingsCard(title = "Demo Fallback Catalog") {
+            // Unlocked 144Hz Display Status Card
+            item(key = "display_hz") {
+                SettingsCard(title = "Display & Performance") {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        Icon(Icons.Default.Speed, contentDescription = null, tint = BdixColors.Emerald, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Enable Demo Sandbox", color = BdixColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             Text(
-                                "Auto-hides once real BDIX servers sync. Useful when testing off-BDIX networks.",
-                                color = BdixColors.TextSecondary,
-                                fontSize = 11.sp
+                                text = "High Refresh Rate Unlocked (Up to 144Hz)",
+                                color = BdixColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Active: ${refreshRateInfo.activeHz} Hz  •  Device Max: ${refreshRateInfo.maxSupportedHz} Hz",
+                                color = BdixColors.Emerald,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         }
-                        Switch(
-                            checked = settings.enableDemoServer,
-                            onCheckedChange = onToggleDemoServer,
-                            colors = SwitchDefaults.colors(checkedTrackColor = BdixColors.Crimson)
-                        )
                     }
                 }
             }
@@ -223,9 +224,7 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { onUpdateSettings { it.copy(omdbApiKey = omdbKeyInput.trim(), tmdbApiKey = tmdbKeyInput.trim()) } },
                             shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Save Keys", color = Color.White, fontSize = 12.sp)
-                        }
+                        ) { Text("Save Keys", color = Color.White, fontSize = 12.sp) }
 
                         Button(
                             onClick = {
@@ -236,9 +235,7 @@ fun SettingsScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Enrich Library", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
+                        ) { Text("Enrich Library", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
 
                     if (enrichProgress != null) {
@@ -255,7 +252,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Scanner & Crawler Performance Tuning
+            // Scanner & Crawler Tuning
             item(key = "crawler_card") {
                 SettingsCard(title = "Scanner & Low-RAM Crawler Tuning") {
                     Text("Probe Timeout: ${settings.probeTimeoutMs} ms", color = BdixColors.TextPrimary, fontSize = 13.sp)
@@ -287,28 +284,11 @@ fun SettingsScreen(
                 }
             }
 
-            // Playback & Cache
-            item(key = "playback_card") {
-                SettingsCard(title = "Playback & Storage") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Default to External Player (VLC / MX)", color = BdixColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text("Off = built-in low-RAM Media3 ExoPlayer with subtitles & gestures.", color = BdixColors.TextSecondary, fontSize = 11.sp)
-                        }
-                        Switch(
-                            checked = settings.preferExternalPlayer,
-                            onCheckedChange = { pref -> onUpdateSettings { it.copy(preferExternalPlayer = pref) } },
-                            colors = SwitchDefaults.colors(checkedTrackColor = BdixColors.Crimson)
-                        )
-                    }
-
-                    Spacer(Modifier.height(12.dp))
+            // Storage
+            item(key = "storage_card") {
+                SettingsCard(title = "Storage") {
                     OutlinedButton(onClick = onClearMediaCache, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text("Clear Indexed Media Cache", color = BdixColors.RoseError, fontWeight = FontWeight.SemiBold)
+                        Text("Clear Cached FTP Catalog", color = BdixColors.RoseError, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

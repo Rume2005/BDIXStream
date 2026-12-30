@@ -12,7 +12,7 @@ import androidx.room.TypeConverters
         MediaItemEntity::class,
         EpisodeEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(BdixTypeConverters::class)

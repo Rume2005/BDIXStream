@@ -92,14 +92,13 @@ fun ServersScreen(
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
 
-    val onlineRealCount = servers.count { !it.isDemo && it.status == ServerStatus.ONLINE }
+    val onlineCount = servers.count { it.status == ServerStatus.ONLINE }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BdixColors.Background)
     ) {
-        // Top bar with Back, Add FTP, and Top-Right Cast button
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -111,7 +110,7 @@ fun ServersScreen(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text("BDIX FTP Servers", color = BdixColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text("$onlineRealCount connected • Auto-picks lowest ping", color = BdixColors.TextSecondary, fontSize = 11.sp)
+                Text("$onlineCount connected • Auto-picks lowest ping", color = BdixColors.TextSecondary, fontSize = 11.sp)
             }
             TextButton(onClick = { showAddDialog = true }) {
                 Icon(Icons.Default.Add, contentDescription = null, tint = BdixColors.CrimsonSoft, modifier = Modifier.size(16.dp))
@@ -184,7 +183,7 @@ fun ServersScreen(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "Auto-Syncing ${crawlProgress.serverName} — ${crawlProgress.videosFound} titles",
+                                text = "Syncing ${crawlProgress.serverName} — ${crawlProgress.videosFound} live titles",
                                 color = BdixColors.Emerald,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -331,7 +330,7 @@ private fun BdixServerCard(
 
                 Surface(color = statusColor.copy(alpha = 0.16f), shape = RoundedCornerShape(8.dp)) {
                     Text(
-                        text = if (server.status == ServerStatus.ONLINE && server.latencyMs != null && !server.isDemo) {
+                        text = if (server.status == ServerStatus.ONLINE && server.latencyMs != null) {
                             "${server.latencyMs} ms"
                         } else server.status.label,
                         color = statusColor,
@@ -386,7 +385,7 @@ private fun BdixServerCard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Directories", color = BdixColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Directories / Endpoints", color = BdixColors.TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.height(4.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -476,8 +475,8 @@ private fun AddCustomServerDialog(
 
     val selectableProtocols = listOf(
         ServerProtocol.UNKNOWN,
-        ServerProtocol.H5AI_INDEX,
         ServerProtocol.CIRCLEFTP_API,
+        ServerProtocol.H5AI_INDEX,
         ServerProtocol.HTTP_DIRECTORY,
         ServerProtocol.EMBY_JELLYFIN,
         ServerProtocol.FTP_NATIVE
@@ -490,7 +489,7 @@ private fun AddCustomServerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Server Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL / IP (http://172.16.x.x or ftp://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL / IP (http://new.circleftp.net or ftp://...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = ispHint, onValueChange = { ispHint = it }, label = { Text("ISP Name (Optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Text("Protocol", color = BdixColors.TextSecondary, fontSize = 12.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

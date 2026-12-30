@@ -36,7 +36,7 @@ class BdixTypeConverters {
 
 @Dao
 interface BdixServerDao {
-    @Query("SELECT * FROM bdix_servers ORDER BY isDemo ASC, CASE status WHEN 'ONLINE' THEN 0 WHEN 'PROBING' THEN 1 WHEN 'AUTH_REQUIRED' THEN 2 WHEN 'UNKNOWN' THEN 3 ELSE 4 END, COALESCE(latencyMs, 999999) ASC, name ASC")
+    @Query("SELECT * FROM bdix_servers ORDER BY CASE status WHEN 'ONLINE' THEN 0 WHEN 'PROBING' THEN 1 WHEN 'AUTH_REQUIRED' THEN 2 WHEN 'UNKNOWN' THEN 3 ELSE 4 END, COALESCE(latencyMs, 999999) ASC, name ASC")
     fun observeAllServers(): Flow<List<BdixServerEntity>>
 
     @Query("SELECT * FROM bdix_servers")
@@ -45,7 +45,7 @@ interface BdixServerDao {
     @Query("SELECT * FROM bdix_servers WHERE id = :id LIMIT 1")
     suspend fun getServerById(id: String): BdixServerEntity?
 
-    @Query("SELECT * FROM bdix_servers WHERE status = 'ONLINE' AND isEnabled = 1")
+    @Query("SELECT * FROM bdix_servers WHERE status = 'ONLINE' AND isEnabled = 1 ORDER BY COALESCE(latencyMs, 999999) ASC")
     suspend fun getOnlineServers(): List<BdixServerEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -66,7 +66,7 @@ interface BdixServerDao {
 
 @Dao
 interface MediaItemDao {
-    @Query("SELECT * FROM media_items ORDER BY COALESCE(imdbRating, 0.0) DESC, COALESCE(releaseYear, 0) DESC, title ASC")
+    @Query("SELECT * FROM media_items ORDER BY addedAt DESC, COALESCE(imdbRating, 0.0) DESC, title ASC")
     fun observeAllMedia(): Flow<List<MediaItemEntity>>
 
     @Query("SELECT * FROM media_items WHERE lastPlayedAt IS NOT NULL AND lastPositionMs > 0 ORDER BY lastPlayedAt DESC LIMIT 15")
@@ -86,6 +86,9 @@ interface MediaItemDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<MediaItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: MediaItemEntity)
 
     @Update
     suspend fun updateItem(item: MediaItemEntity)
@@ -119,6 +122,9 @@ interface EpisodeDao {
 
     @Query("UPDATE episodes SET lastPositionMs = :positionMs, durationMs = :durationMs WHERE id = :episodeId")
     suspend fun updateEpisodeProgress(episodeId: String, positionMs: Long, durationMs: Long)
+
+    @Query("DELETE FROM episodes WHERE mediaItemId = :mediaItemId")
+    suspend fun deleteByMedia(mediaItemId: String)
 
     @Query("DELETE FROM episodes WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)

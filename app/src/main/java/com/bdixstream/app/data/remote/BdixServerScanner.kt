@@ -28,8 +28,8 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 /**
- * Probes BDIX servers (DhakaFlix h5ai, CircleFTP REST API, HTTP AutoIndex, Emby/Jellyfin, Native FTP)
- * with low-RAM bounded body reads and gathers latency, IP, engine, banner, and root directories.
+ * Probes real BDIX servers (CircleFTP REST API :5000, DhakaFlix h5ai, HTTP AutoIndex,
+ * Emby/Jellyfin, Native FTP) and gathers latency, IP, engine, banner, and root directories.
  */
 class BdixServerScanner(private val baseClient: OkHttpClient) {
 
@@ -37,16 +37,6 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
 
     suspend fun probeServer(server: BdixServerEntity, timeoutMs: Int): BdixServerEntity =
         withContext(Dispatchers.IO) {
-            if (server.isDemo || server.protocol == ServerProtocol.DEMO_SANDBOX) {
-                return@withContext server.copy(
-                    status = ServerStatus.ONLINE,
-                    latencyMs = 999L,
-                    resolvedIp = "127.0.0.1",
-                    lastCheckedAt = System.currentTimeMillis(),
-                    lastError = null
-                )
-            }
-
             val normalizedBase = BdixNetworkFactory.normalizeMediaUrl(server.baseUrl.trim())
             val uri = runCatching { URI(normalizedBase) }.getOrNull()
                 ?: return@withContext server.copy(
@@ -76,10 +66,10 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
 
             val startNs = System.nanoTime()
 
-            // 1. CircleFTP REST API probe
+            // 1. CircleFTP REST API probe (handles both http://new.circleftp.net/ and :5000/api)
             if (server.protocol == ServerProtocol.CIRCLEFTP_API ||
                 normalizedBase.contains(":5000/api", ignoreCase = true) ||
-                host.contains("circleftp", ignoreCase = true)
+                host.equals("new.circleftp.net", ignoreCase = true)
             ) {
                 val circleResult = tryProbeCircleFtp(client, server, normalizedBase, resolvedIp, startNs)
                 if (circleResult != null) return@withContext circleResult
@@ -91,7 +81,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                 if (embyResult != null) return@withContext embyResult
             }
 
-            // 3. Direct h5ai POST probe first for known h5ai servers (much faster & accurate on DhakaFlix)
+            // 3. Direct h5ai POST probe for DhakaFlix / h5ai servers
             if (server.protocol == ServerProtocol.H5AI_INDEX) {
                 val h5aiEntries = probeH5aiRoot(client, normalizedBase)
                 if (h5aiEntries.isNotEmpty()) {
@@ -111,13 +101,9 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                 }
             }
 
-            // 4. General HTTP GET probe (bounded 128 KB body read to keep RAM low)
+            // 4. Standard HTTP GET probe
             try {
-                val request = Request.Builder()
-                    .url(normalizedBase)
-                    .get()
-                    .build()
-
+                val request = Request.Builder().url(normalizedBase).get().build()
                 client.newCall(request).execute().use { response ->
                     val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                     val serverHeader = response.header("Server")
@@ -175,9 +161,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                     if (rootDirs.isEmpty()) {
                         val parsed = HttpDirectoryParser.parseHtmlListing(bodySnippet, response.request.url.toString())
                         rootDirs = parsed.filter { it.isDirectory }.map { it.name }.take(14)
-                        if (rootDirs.isEmpty()) {
-                            rootDirs = parsed.map { it.name }.take(10)
-                        }
+                        if (rootDirs.isEmpty()) rootDirs = parsed.map { it.name }.take(10)
                     }
 
                     val softwareLabel = buildString {
@@ -243,9 +227,9 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                     status = ServerStatus.ONLINE,
                     latencyMs = latencyMs,
                     resolvedIp = resolvedIp,
-                    serverSoftware = "CircleFTP REST API v2",
-                    serverBanner = "CircleFTP (${posts.size}+ recent uploads ready)",
-                    rootDirectoriesJson = json.encodeToString(listOf("Movies", "TV Series", "Hindi", "English", "Bangla")),
+                    serverSoftware = "CircleFTP REST API (:5000)",
+                    serverBanner = "CircleFTP Live (${posts.size}+ real-time titles)",
+                    rootDirectoriesJson = json.encodeToString(listOf("Movies (singleVideo)", "TV Series", "Live Search")),
                     lastCheckedAt = System.currentTimeMillis(),
                     lastError = null
                 )
@@ -404,11 +388,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                     .connectTimeout(3000, TimeUnit.MILLISECONDS)
                     .readTimeout(3000, TimeUnit.MILLISECONDS)
                     .build()
-                val req = Request.Builder()
-                    .url("https://ipwho.is/")
-                    .header("Accept", "application/json")
-                    .get()
-                    .build()
+                val req = Request.Builder().url("https://ipwho.is/").header("Accept", "application/json").get().build()
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val root = json.parseToJsonElement(readCappedString(resp.body, 32 * 1024)).jsonObject
@@ -418,8 +398,7 @@ class BdixServerScanner(private val baseClient: OkHttpClient) {
                         val countryCode = root["country_code"]?.jsonPrimitive?.content
                         isBd = countryCode.equals("BD", ignoreCase = true)
                         val conn = root["connection"]?.jsonObject
-                        ispName = conn?.get("isp")?.jsonPrimitive?.content
-                            ?: conn?.get("org")?.jsonPrimitive?.content
+                        ispName = conn?.get("isp")?.jsonPrimitive?.content ?: conn?.get("org")?.jsonPrimitive?.content
                         asn = conn?.get("asn")?.jsonPrimitive?.content?.let { "AS$it" }
                     }
                 }

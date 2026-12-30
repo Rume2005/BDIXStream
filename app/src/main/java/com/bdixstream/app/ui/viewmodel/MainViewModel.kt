@@ -19,6 +19,8 @@ import com.bdixstream.app.data.model.SortOption
 import com.bdixstream.app.data.repository.BdixRepository
 import com.bdixstream.app.data.repository.LibraryQueryEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -77,23 +79,34 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
-    // Off-main-thread precomputed Home sections so HomeScreen never sorts/filters during composition
     val homeSections: StateFlow<HomeSections> = allMedia
         .map { items ->
+            val sortedRecent = items.sortedWith(
+                compareByDescending<MediaItemEntity> { it.addedAt }
+                    .thenByDescending { it.releaseYear ?: 0 }
+            )
             val topRated = items.sortedWith(
                 compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
                     .thenByDescending { it.releaseYear ?: 0 }
             ).take(12)
             val allMovies = items.filter { it.mediaType == MediaType.MOVIE }
             val allSeries = items.filter { it.mediaType == MediaType.TV_SERIES }
-            val moviesTop = allMovies.sortedByDescending { it.imdbRating ?: 0.0 }.take(12)
-            val seriesTop = allSeries.sortedByDescending { it.imdbRating ?: 0.0 }.take(12)
-            val latest = items.sortedWith(
+            val moviesTop = allMovies.sortedWith(
                 compareByDescending<MediaItemEntity> { it.releaseYear ?: 0 }
                     .thenByDescending { it.imdbRating ?: 0.0 }
-            ).take(12)
+            ).take(14)
+            val seriesTop = allSeries.sortedWith(
+                compareByDescending<MediaItemEntity> { it.releaseYear ?: 0 }
+                    .thenByDescending { it.imdbRating ?: 0.0 }
+            ).take(14)
+            val latest = items.sortedWith(
+                compareByDescending<MediaItemEntity> { it.releaseYear ?: 0 }
+                    .thenByDescending { it.addedAt }
+            ).take(14)
+
+            val hero = sortedRecent.firstOrNull { !it.posterUrl.isNullOrBlank() } ?: sortedRecent.firstOrNull()
             HomeSections(
-                featured = topRated.firstOrNull(),
+                featured = hero,
                 topRated = topRated,
                 movies = moviesTop,
                 series = seriesTop,
@@ -106,14 +119,13 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeSections())
 
-    // Separate filters for Movies tab, TV Series tab, and Search tab
-    private val _moviesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.MOVIE))
+    private val _moviesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.MOVIE, sortBy = SortOption.YEAR_DESC))
     val moviesFilter: StateFlow<LibraryFilter> = _moviesFilter.asStateFlow()
 
-    private val _seriesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.TV_SERIES))
+    private val _seriesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.TV_SERIES, sortBy = SortOption.YEAR_DESC))
     val seriesFilter: StateFlow<LibraryFilter> = _seriesFilter.asStateFlow()
 
-    private val _searchFilter = MutableStateFlow(LibraryFilter(mediaType = null))
+    private val _searchFilter = MutableStateFlow(LibraryFilter(mediaType = null, sortBy = SortOption.RECENTLY_ADDED))
     val searchFilter: StateFlow<LibraryFilter> = _searchFilter.asStateFlow()
 
     val filteredMovies: StateFlow<List<MediaItemEntity>> = combine(allMedia, _moviesFilter) { items, f ->
@@ -167,36 +179,41 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     private val _enrichProgress = MutableStateFlow<EnrichProgress?>(null)
     val enrichProgress: StateFlow<EnrichProgress?> = _enrichProgress.asStateFlow()
 
+    private val _isLiveSearching = MutableStateFlow(false)
+    val isLiveSearching: StateFlow<Boolean> = _isLiveSearching.asStateFlow()
+
+    private val _isLoadingDetail = MutableStateFlow(false)
+    val isLoadingDetail: StateFlow<Boolean> = _isLoadingDetail.asStateFlow()
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    // Compact live server status derived off-thread for top bars without recomposing whole NavHost
+    private var liveSearchJob: Job? = null
+
     val activeServerBanner: StateFlow<ActiveServerBanner> = combine(
         servers,
         settings,
         _scanState,
         _crawlProgress
     ) { srvList, prefs, scan, crawl ->
-        val onlineReal = srvList.filter { !it.isDemo && it.status == ServerStatus.ONLINE }
+        val online = srvList.filter { it.status == ServerStatus.ONLINE }
             .sortedBy { it.latencyMs ?: Long.MAX_VALUE }
         val selected = srvList.firstOrNull { it.id == prefs.activeServerId && it.status == ServerStatus.ONLINE }
-            ?: onlineReal.firstOrNull()
-            ?: srvList.firstOrNull { it.isDemo && it.status == ServerStatus.ONLINE }
+            ?: online.firstOrNull()
 
         val pill = when {
             scan.isScanning -> "Scanning ${scan.checkedCount}/${scan.totalCount}..."
             crawl != null && !crawl.isFinished -> "Syncing ${crawl.videosFound}..."
-            selected != null && !selected.isDemo -> {
+            selected != null -> {
                 val ms = selected.latencyMs?.let { " • ${it}ms" }.orEmpty()
                 "${selected.name.substringBefore(" (").take(16)}$ms"
             }
-            selected != null && selected.isDemo -> "Demo Mode"
-            else -> "Offline"
+            else -> "No BDIX Connected"
         }
         ActiveServerBanner(
             activeServer = selected,
-            onlineCount = onlineReal.size,
-            totalCount = srvList.count { !it.isDemo },
+            onlineCount = online.size,
+            totalCount = srvList.size,
             statusText = pill
         )
     }
@@ -207,7 +224,6 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     init {
         viewModelScope.launch {
             repository.initializeIfNeeded()
-            // Automatically scan FTP/BDIX servers, pick lowest latency, and sync media on launch!
             runAutoScanAndSync(silent = true)
         }
         refreshNetworkDiagnostics()
@@ -216,6 +232,14 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     fun observeMediaById(id: String): Flow<MediaItemEntity?> = repository.observeMediaById(id)
     fun observeEpisodes(mediaId: String): Flow<List<EpisodeEntity>> =
         repository.observeEpisodesForSeries(mediaId)
+
+    fun loadRealTimeDetails(mediaId: String) {
+        viewModelScope.launch {
+            _isLoadingDetail.value = true
+            runCatching { repository.ensureRealTimeDetailsLoaded(mediaId) }
+            _isLoadingDetail.value = false
+        }
+    }
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
@@ -227,10 +251,6 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         }
     }
 
-    /**
-     * Automatically scans all BDIX servers, selects the lowest-latency connected server,
-     * and automatically syncs movies & TV series without any manual action needed.
-     */
     fun runAutoScanAndSync(silent: Boolean = false) {
         if (_scanState.value.isScanning || (_crawlProgress.value != null && _crawlProgress.value?.isFinished == false)) return
         viewModelScope.launch {
@@ -251,11 +271,11 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             _scanState.value = ScanState(isScanning = false)
             _crawlProgress.value = null
 
-            if (summary.onlineRealServersCount > 0 && summary.selectedServer != null) {
+            if (summary.onlineServersCount > 0 && summary.selectedServer != null) {
                 val ms = summary.selectedServer.latencyMs?.let { " (${it}ms)" }.orEmpty()
-                _snackbarMessage.value = "Auto-connected: ${summary.selectedServer.name}$ms • Synced ${summary.syncedTitleCount} titles"
+                _snackbarMessage.value = "Connected: ${summary.selectedServer.name}$ms • Loaded ${summary.syncedTitleCount} live titles"
             } else if (!silent) {
-                _snackbarMessage.value = "No BDIX servers reachable on this network — using Demo Sandbox or add your custom ISP FTP in Settings"
+                _snackbarMessage.value = "No BDIX servers reachable. Connect to Bangladesh broadband Wi-Fi or add your ISP FTP URL in Settings."
             }
         }
     }
@@ -266,7 +286,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
                 _crawlProgress.value = if (progress.isFinished) null else progress
             }
             _crawlProgress.value = null
-            _snackbarMessage.value = "Switched to ${server.name} • $count titles ready"
+            _snackbarMessage.value = "Switched to ${server.name} • $count live titles loaded"
         }
     }
 
@@ -290,7 +310,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
                 val count = repository.syncServer(server) { progress ->
                     _crawlProgress.value = if (progress.isFinished) null else progress
                 }
-                _snackbarMessage.value = "Synced $count titles from ${server.name}"
+                _snackbarMessage.value = "Synced $count live titles from ${server.name}"
             }.onFailure { err ->
                 _snackbarMessage.value = "Sync failed: ${err.message}"
             }
@@ -305,7 +325,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
                 _enrichProgress.value = if (progress.isFinished) null else progress
             }
             _enrichProgress.value = null
-            _snackbarMessage.value = if (count > 0) "Enriched $count titles with ratings & posters" else "Library metadata already up to date"
+            _snackbarMessage.value = if (count > 0) "Enriched $count titles with IMDb ratings & posters" else "Library metadata already up to date"
         }
     }
 
@@ -320,7 +340,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         viewModelScope.launch {
             val added = repository.addCustomServer(name, url, protocol, ispHint, username, password)
             _snackbarMessage.value = if (added.status == ServerStatus.ONLINE) {
-                "Connected & auto-synced ${added.name} (${added.latencyMs ?: 0} ms)!"
+                "Connected & synced ${added.name} (${added.latencyMs ?: 0} ms)!"
             } else {
                 "Added ${added.name} (${added.status.label})"
             }
@@ -331,13 +351,6 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         viewModelScope.launch {
             repository.deleteServer(serverId)
             _snackbarMessage.value = "Server removed"
-        }
-    }
-
-    fun toggleDemoServer(enabled: Boolean) {
-        viewModelScope.launch {
-            repository.setDemoServerEnabled(enabled)
-            _snackbarMessage.value = if (enabled) "Demo Sandbox enabled" else "Demo Sandbox hidden"
         }
     }
 
@@ -352,11 +365,11 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     fun clearAllMediaCache() {
         viewModelScope.launch {
             repository.clearAllIndexedMedia()
-            _snackbarMessage.value = "Cleared indexed media cache"
+            _snackbarMessage.value = "Cleared cached catalog"
         }
     }
 
-    // ---- Tab-Scoped Filter Modifiers ----
+    // ---- Tab-Scoped Filter Modifiers + Debounced Real-Time CircleFTP Search ----
 
     fun updateMoviesFilter(transform: (LibraryFilter) -> LibraryFilter) {
         _moviesFilter.update { transform(it).copy(mediaType = MediaType.MOVIE) }
@@ -367,7 +380,27 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     }
 
     fun updateSearchFilter(transform: (LibraryFilter) -> LibraryFilter) {
+        val prevQuery = _searchFilter.value.query
         _searchFilter.update(transform)
+        val newQuery = _searchFilter.value.query
+        if (newQuery != prevQuery) {
+            triggerLiveServerSearch(newQuery)
+        }
+    }
+
+    private fun triggerLiveServerSearch(query: String) {
+        liveSearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _isLiveSearching.value = false
+            return
+        }
+        liveSearchJob = viewModelScope.launch {
+            delay(400L)
+            _isLiveSearching.value = true
+            runCatching { repository.searchLiveOnConnectedServers(trimmed) }
+            _isLiveSearching.value = false
+        }
     }
 
     fun applyQuickLanguageToSearch(language: String) {
@@ -379,7 +412,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     }
 
     fun applyQuickServerToSearch(serverId: String) {
-        _searchFilter.value = LibraryFilter(serverId = serverId, sortBy = SortOption.IMDB_RATING_DESC)
+        _searchFilter.value = LibraryFilter(serverId = serverId, sortBy = SortOption.RECENTLY_ADDED)
     }
 
     class Factory(private val repository: BdixRepository) : ViewModelProvider.Factory {

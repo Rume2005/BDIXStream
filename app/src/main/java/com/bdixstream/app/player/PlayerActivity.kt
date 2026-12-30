@@ -34,13 +34,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -88,6 +91,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -103,16 +107,21 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.bdixstream.app.BdixStreamApplication
 import com.bdixstream.app.data.local.EpisodeEntity
+import com.bdixstream.app.data.model.ExternalTrack
 import com.bdixstream.app.data.remote.BdixNetworkFactory
+import com.bdixstream.app.ui.DisplayRefreshRateHelper
 import com.bdixstream.app.ui.components.CastBottomSheet
 import com.bdixstream.app.ui.theme.BdixColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import java.util.Locale
 
 class PlayerActivity : ComponentActivity() {
@@ -121,11 +130,13 @@ class PlayerActivity : ComponentActivity() {
     private var mediaId: String = ""
     private var currentEpisodeId: String? = null
     private var seriesEpisodes: List<EpisodeEntity> = emptyList()
+    private val trackJson = Json { ignoreUnknownKeys = true }
 
     @OptIn(UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enterImmersiveMode()
+        DisplayRefreshRateHelper.unlockUpTo144Hz(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val appContainer = (application as BdixStreamApplication).container
@@ -134,24 +145,27 @@ class PlayerActivity : ComponentActivity() {
         val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: "BDIX Stream"
         val initialSubtitleText = intent.getStringExtra(EXTRA_SUBTITLE_TEXT).orEmpty()
         val initialStreamUrl = intent.getStringExtra(EXTRA_STREAM_URL).orEmpty()
-        val initialSubtitleUrl = intent.getStringExtra(EXTRA_SUBTITLE_URL)
+        val initialSubTracksJson = intent.getStringExtra(EXTRA_SUBTITLE_TRACKS_JSON) ?: "[]"
+        val initialAudioTracksJson = intent.getStringExtra(EXTRA_AUDIO_TRACKS_JSON) ?: "[]"
         val initialPositionMs = intent.getLongExtra(EXTRA_START_POSITION_MS, 0L)
         val qualityBadge = intent.getStringExtra(EXTRA_QUALITY).orEmpty()
 
-        // Dedicated BDIX HTTP/1.1 streaming client (auto Referer, User-Agent, lenient TLS)
+        val initialSubTracks = runCatching { trackJson.decodeFromString<List<ExternalTrack>>(initialSubTracksJson) }.getOrDefault(emptyList())
+        val initialAudioTracks = runCatching { trackJson.decodeFromString<List<ExternalTrack>>(initialAudioTracksJson) }.getOrDefault(emptyList())
+
         val httpFactory = OkHttpDataSource.Factory(appContainer.streamingHttpClient)
             .setUserAgent(BdixNetworkFactory.USER_AGENT)
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
-        // Enable constant-bitrate seeking for MKV/AVI/TS/MP4 files on BDIX servers
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
 
-        // Enable decoder fallback so 10-bit/HEVC/non-standard BDIX MKVs don't fail on hardware decoders
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+
         val renderersFactory = DefaultRenderersFactory(this)
             .setEnableDecoderFallback(true)
 
-        // Low-RAM bounded load control (caps ExoPlayer memory buffer to 16 MB instead of 150+ MB)
+        // Low-RAM bounded load control (16 MB buffer cap)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
             .setTargetBufferBytes(16 * 1024 * 1024)
@@ -159,7 +173,7 @@ class PlayerActivity : ComponentActivity() {
             .build()
 
         val player = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .build()
         exoPlayer = player
@@ -173,18 +187,79 @@ class PlayerActivity : ComponentActivity() {
             var displaySubtitle by remember { mutableStateOf(initialSubtitleText) }
             var activeStreamUrl by remember { mutableStateOf(initialStreamUrl) }
             var resolvedPlayableUrl by remember { mutableStateOf(initialStreamUrl) }
-            var activeSubtitleUrl by remember { mutableStateOf(initialSubtitleUrl) }
+            var ftpSubtitles by remember { mutableStateOf(initialSubTracks) }
+            var ftpAudioTracks by remember { mutableStateOf(initialAudioTracks) }
+            var selectedExternalAudioUrl by remember { mutableStateOf<String?>(null) }
             var nextEpisode by remember { mutableStateOf<EpisodeEntity?>(null) }
             var resolvingStatus by remember { mutableStateOf<String?>("Connecting to BDIX server...") }
             var customError by remember { mutableStateOf<String?>(null) }
 
-            fun playSourceAsync(url: String, subUrl: String?, resumeMs: Long) {
+            fun resolveLocalProxy(url: String): String =
+                if (url.startsWith("ftp://", ignoreCase = true)) appContainer.ftpProxy.registerFtpUrl(url) else url
+
+            fun buildConfiguredMediaItem(videoUrl: String, subs: List<ExternalTrack>): MediaItem {
+                val builder = MediaItem.Builder().setUri(Uri.parse(videoUrl))
+                if (subs.isNotEmpty()) {
+                    val configs = subs.mapIndexed { idx, track ->
+                        val resolvedSub = resolveLocalProxy(track.url)
+                        val mime = when {
+                            track.mimeType.isNotBlank() -> track.mimeType
+                            resolvedSub.endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
+                            resolvedSub.endsWith(".ass", true) || resolvedSub.endsWith(".ssa", true) -> MimeTypes.TEXT_SSA
+                            else -> MimeTypes.APPLICATION_SUBRIP
+                        }
+                        MediaItem.SubtitleConfiguration.Builder(Uri.parse(resolvedSub))
+                            .setId("ftp_sub_$idx")
+                            .setMimeType(mime)
+                            .setLabel(track.label)
+                            .setLanguage(languageToIsoCode(track.language))
+                            .setSelectionFlags(if (idx == 0) C.SELECTION_FLAG_DEFAULT else 0)
+                            .build()
+                    }
+                    builder.setSubtitleConfigurations(configs)
+                }
+                return builder.build()
+            }
+
+            fun loadPlayerSource(
+                videoUrl: String,
+                subs: List<ExternalTrack>,
+                externalAudioTrack: ExternalTrack?,
+                resumeMs: Long
+            ) {
+                val mediaItem = buildConfiguredMediaItem(videoUrl, subs)
+                if (externalAudioTrack == null) {
+                    selectedExternalAudioUrl = null
+                    player.setMediaItem(mediaItem)
+                } else {
+                    selectedExternalAudioUrl = externalAudioTrack.url
+                    val resolvedAudioUrl = resolveLocalProxy(externalAudioTrack.url)
+                    val videoSource = mediaSourceFactory.createMediaSource(mediaItem)
+                    val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
+                        .createMediaSource(MediaItem.fromUri(Uri.parse(resolvedAudioUrl)))
+                    val merged = MergingMediaSource(true, videoSource, audioSource)
+                    player.setMediaSource(merged)
+                }
+                player.prepare()
+                if (resumeMs > 2_000L) {
+                    player.seekTo(resumeMs)
+                }
+                player.playWhenReady = true
+            }
+
+            fun playSourceAsync(
+                url: String,
+                knownSubs: List<ExternalTrack>,
+                knownAudios: List<ExternalTrack>,
+                resumeMs: Long
+            ) {
                 scope.launch {
                     customError = null
-                    resolvingStatus = "Connecting to BDIX media stream..."
-                    val preflight = appContainer.repository.resolvePlayableStream(url, subUrl)
+                    resolvingStatus = "Connecting to BDIX FTP & scanning audio/subtitles..."
+                    val preflight = appContainer.repository.resolvePlayableStream(url, knownSubs, knownAudios)
                     val targetUrl = preflight.playableUrl
-                    val targetSub = preflight.subtitleUrl
+                    val allSubs = preflight.subtitleTracks
+                    val allAudios = preflight.audioTracks
 
                     if (preflight.diagnosticNote != null && targetUrl.endsWith("/")) {
                         resolvingStatus = null
@@ -192,47 +267,23 @@ class PlayerActivity : ComponentActivity() {
                         return@launch
                     }
 
-                    val finalUrl = if (targetUrl.startsWith("ftp://", ignoreCase = true)) {
-                        appContainer.ftpProxy.registerFtpUrl(targetUrl)
-                    } else targetUrl
-
-                    val finalSubUrl = targetSub?.let {
-                        if (it.startsWith("ftp://", ignoreCase = true)) appContainer.ftpProxy.registerFtpUrl(it) else it
-                    }
-
-                    resolvedPlayableUrl = finalUrl
+                    val finalVideoUrl = resolveLocalProxy(targetUrl)
+                    resolvedPlayableUrl = finalVideoUrl
+                    ftpSubtitles = allSubs
+                    ftpAudioTracks = allAudios
                     resolvingStatus = null
 
-                    val builder = MediaItem.Builder().setUri(Uri.parse(finalUrl))
-                    if (!finalSubUrl.isNullOrBlank()) {
-                        val subMime = when {
-                            finalSubUrl.endsWith(".vtt", ignoreCase = true) -> MimeTypes.TEXT_VTT
-                            finalSubUrl.endsWith(".ass", ignoreCase = true) ||
-                                finalSubUrl.endsWith(".ssa", ignoreCase = true) -> MimeTypes.TEXT_SSA
-                            else -> MimeTypes.APPLICATION_SUBRIP
-                        }
-                        builder.setSubtitleConfigurations(
-                            listOf(
-                                MediaItem.SubtitleConfiguration.Builder(Uri.parse(finalSubUrl))
-                                    .setMimeType(subMime)
-                                    .setLanguage("en")
-                                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                                    .build()
-                            )
-                        )
-                    }
-
-                    player.setMediaItem(builder.build())
-                    player.prepare()
-                    if (resumeMs > 3_000L) {
-                        player.seekTo(resumeMs)
-                    }
-                    player.playWhenReady = true
+                    loadPlayerSource(
+                        videoUrl = finalVideoUrl,
+                        subs = allSubs,
+                        externalAudioTrack = null,
+                        resumeMs = resumeMs
+                    )
                 }
             }
 
             LaunchedEffect(Unit) {
-                playSourceAsync(initialStreamUrl, initialSubtitleUrl, initialPositionMs)
+                playSourceAsync(initialStreamUrl, initialSubTracks, initialAudioTracks, initialPositionMs)
                 if (mediaId.isNotBlank() && !currentEpisodeId.isNullOrBlank()) {
                     seriesEpisodes = appContainer.repository.getEpisodesForSeries(mediaId)
                     val curIdx = seriesEpisodes.indexOfFirst { it.id == currentEpisodeId }
@@ -242,7 +293,6 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
-            // Periodic watch progress persistence (every 8s to keep disk I/O light)
             LaunchedEffect(player) {
                 while (true) {
                     delay(8_000L)
@@ -258,13 +308,25 @@ class PlayerActivity : ComponentActivity() {
                 resolvingStatus = resolvingStatus,
                 externalError = customError,
                 isCastConnected = castState.connectedDevice != null,
+                ftpAudioTracks = ftpAudioTracks,
+                ftpSubtitleTracks = ftpSubtitles,
+                selectedExternalAudioUrl = selectedExternalAudioUrl,
                 nextEpisode = nextEpisode,
+                onSelectExternalAudio = { extAudio ->
+                    val curPos = player.currentPosition.coerceAtLeast(0L)
+                    loadPlayerSource(
+                        videoUrl = resolvedPlayableUrl,
+                        subs = ftpSubtitles,
+                        externalAudioTrack = extAudio,
+                        resumeMs = curPos
+                    )
+                },
                 onBack = {
                     saveProgress(player)
                     finish()
                 },
                 onRetry = {
-                    playSourceAsync(activeStreamUrl, activeSubtitleUrl, player.currentPosition.coerceAtLeast(0L))
+                    playSourceAsync(activeStreamUrl, ftpSubtitles, ftpAudioTracks, player.currentPosition.coerceAtLeast(0L))
                 },
                 onCopyUrl = {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -276,23 +338,13 @@ class PlayerActivity : ComponentActivity() {
                     currentEpisodeId = ep.id
                     displaySubtitle = "${ep.episodeCode} • ${ep.title}"
                     activeStreamUrl = ep.streamUrl
-                    activeSubtitleUrl = ep.subtitleUrl
-                    playSourceAsync(ep.streamUrl, ep.subtitleUrl, ep.lastPositionMs)
+                    playSourceAsync(ep.streamUrl, ep.subtitleTracks(), ep.audioTracks(), ep.lastPositionMs)
                     val nextIdx = seriesEpisodes.indexOfFirst { it.id == ep.id } + 1
                     nextEpisode = seriesEpisodes.getOrNull(nextIdx)
                 },
                 onOpenCast = {
                     showCastSheet = true
                     scope.launch { appContainer.castManager.discoverDevices() }
-                },
-                onOpenExternal = {
-                    player.pause()
-                    ExternalPlayerLauncher.openExternal(
-                        context = this,
-                        streamUrl = resolvedPlayableUrl,
-                        title = if (displaySubtitle.isNotBlank()) "$displayTitle - $displaySubtitle" else displayTitle,
-                        subtitleUrl = activeSubtitleUrl
-                    )
                 },
                 onEnterPip = { enterPipIfSupported() },
                 onAdjustBrightness = { delta -> adjustBrightness(delta) },
@@ -313,13 +365,15 @@ class PlayerActivity : ComponentActivity() {
                     },
                     onStopCast = { scope.launch { appContainer.castManager.stopCasting() } },
                     onOpenSystemCast = { appContainer.castManager.openAndroidSystemCast(this) },
-                    onOpenExternalCast = {
-                        appContainer.castManager.openExternalCastApp(this, displayTitle, resolvedPlayableUrl)
-                    },
                     onDismiss = { showCastSheet = false }
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DisplayRefreshRateHelper.unlockUpTo144Hz(this)
     }
 
     override fun onPause() {
@@ -394,7 +448,8 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_SUBTITLE_TEXT = "subtitle_text"
         private const val EXTRA_STREAM_URL = "stream_url"
-        private const val EXTRA_SUBTITLE_URL = "subtitle_url"
+        private const val EXTRA_SUBTITLE_TRACKS_JSON = "subtitle_tracks_json"
+        private const val EXTRA_AUDIO_TRACKS_JSON = "audio_tracks_json"
         private const val EXTRA_START_POSITION_MS = "start_position_ms"
         private const val EXTRA_QUALITY = "quality"
 
@@ -404,7 +459,8 @@ class PlayerActivity : ComponentActivity() {
             title: String,
             streamUrl: String,
             subtitleText: String = "",
-            subtitleUrl: String? = null,
+            subtitleTracksJson: String = "[]",
+            audioTracksJson: String = "[]",
             episodeId: String? = null,
             startPositionMs: Long = 0L,
             quality: String? = null
@@ -413,7 +469,8 @@ class PlayerActivity : ComponentActivity() {
             putExtra(EXTRA_TITLE, title)
             putExtra(EXTRA_STREAM_URL, streamUrl)
             putExtra(EXTRA_SUBTITLE_TEXT, subtitleText)
-            putExtra(EXTRA_SUBTITLE_URL, subtitleUrl)
+            putExtra(EXTRA_SUBTITLE_TRACKS_JSON, subtitleTracksJson)
+            putExtra(EXTRA_AUDIO_TRACKS_JSON, audioTracksJson)
             putExtra(EXTRA_EPISODE_ID, episodeId)
             putExtra(EXTRA_START_POSITION_MS, startPositionMs)
             putExtra(EXTRA_QUALITY, quality)
@@ -431,13 +488,16 @@ private fun BdixCinemaPlayerScreen(
     resolvingStatus: String?,
     externalError: String?,
     isCastConnected: Boolean,
+    ftpAudioTracks: List<ExternalTrack>,
+    ftpSubtitleTracks: List<ExternalTrack>,
+    selectedExternalAudioUrl: String?,
     nextEpisode: EpisodeEntity?,
+    onSelectExternalAudio: (ExternalTrack?) -> Unit,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onCopyUrl: () -> Unit,
     onNextEpisode: (EpisodeEntity) -> Unit,
     onOpenCast: () -> Unit,
-    onOpenExternal: () -> Unit,
     onEnterPip: () -> Unit,
     onAdjustBrightness: (Float) -> Float,
     onAdjustVolume: (Float) -> Float
@@ -454,7 +514,8 @@ private fun BdixCinemaPlayerScreen(
     var speedIndex by remember { mutableIntStateOf(1) }
     val speeds = remember { listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
-    var showTracksDialog by remember { mutableStateOf(false) }
+    var showAudioDialog by remember { mutableStateOf(false) }
+    var showSubtitleDialog by remember { mutableStateOf(false) }
     var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
     var hudMessage by remember { mutableStateOf<String?>(null) }
     var hudIsBrightness by remember { mutableStateOf(false) }
@@ -463,9 +524,7 @@ private fun BdixCinemaPlayerScreen(
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
+            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
@@ -475,20 +534,18 @@ private fun BdixCinemaPlayerScreen(
                 }
             }
 
-            override fun onTracksChanged(tracks: Tracks) {
-                currentTracks = tracks
-            }
+            override fun onTracksChanged(tracks: Tracks) { currentTracks = tracks }
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
                 val cause = error.cause
                 val detail = when (cause) {
                     is HttpDataSource.InvalidResponseCodeException ->
-                        "HTTP ${cause.responseCode} from BDIX server (${cause.responseMessage ?: "Access denied / Not found"})"
+                        "HTTP ${cause.responseCode} from BDIX server (${cause.responseMessage ?: "Stream refused"})"
                     is HttpDataSource.HttpDataSourceException ->
-                        "Could not connect to BDIX stream: ${cause.cause?.message ?: cause.message ?: "Network unreachable"}"
+                        "Unable to connect to BDIX stream: ${cause.cause?.message ?: cause.message ?: "Check BDIX Wi-Fi"}"
                     else ->
-                        error.localizedMessage ?: "Unsupported codec or stream error (${error.errorCodeName})"
+                        error.localizedMessage ?: "Playback codec/stream error (${error.errorCodeName})"
                 }
                 playerError = detail
                 controlsVisible = true
@@ -522,11 +579,7 @@ private fun BdixCinemaPlayerScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
@@ -552,8 +605,7 @@ private fun BdixCinemaPlayerScreen(
                                 hudIsBrightness = false
                                 hudMessage = "-10s"
                             } else {
-                                val target = (player.currentPosition + 10_000L)
-                                    .coerceAtMost(player.duration.coerceAtLeast(0L))
+                                val target = (player.currentPosition + 10_000L).coerceAtMost(player.duration.coerceAtLeast(0L))
                                 player.seekTo(target)
                                 hudIsBrightness = false
                                 hudMessage = "+10s"
@@ -577,7 +629,6 @@ private fun BdixCinemaPlayerScreen(
                 }
         )
 
-        // Buffering / Resolving indicator
         if ((isBuffering || resolvingStatus != null) && displayError == null) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -591,14 +642,11 @@ private fun BdixCinemaPlayerScreen(
             }
         }
 
-        // Gesture HUD
         if (hudMessage != null) {
             Surface(
                 color = Color.Black.copy(alpha = 0.72f),
                 shape = RoundedCornerShape(24.dp),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 72.dp)
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 72.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -618,32 +666,24 @@ private fun BdixCinemaPlayerScreen(
             }
         }
 
-        // Diagnostic Playback Error Card
+        // Built-in player error card (no VLC / external app!)
         if (displayError != null) {
             Surface(
                 color = Color(0xF0141923),
                 shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 28.dp)
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(20.dp)
-                ) {
-                    Text("Stream Connection Issue", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(20.dp)) {
+                    Text("Unable to Connect to BDIX Stream", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(displayError, color = Color(0xFFB0B8C8), fontSize = 12.sp)
                     Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TextButton(onClick = {
                             playerError = null
                             onRetry()
                         }) {
-                            Text("Retry", color = BdixColors.ImdbGold)
-                        }
-                        TextButton(onClick = onOpenExternal) {
-                            Text("VLC / MX", color = BdixColors.CrimsonSoft, fontWeight = FontWeight.Bold)
+                            Text("Retry Stream", color = BdixColors.CrimsonSoft, fontWeight = FontWeight.Bold)
                         }
                         TextButton(onClick = onCopyUrl) {
                             Text("Copy URL", color = Color.White)
@@ -653,7 +693,7 @@ private fun BdixCinemaPlayerScreen(
             }
         }
 
-        // Controls Overlay
+        // Cinema Overlay Controls
         AnimatedVisibility(
             visible = controlsVisible,
             enter = fadeIn(),
@@ -672,13 +712,13 @@ private fun BdixCinemaPlayerScreen(
                         )
                     )
             ) {
-                // Top Control Bar (with Cast button in the top-right!)
+                // Top Control Bar: Back, Title, Speed, Audio Picker, Subtitle Picker, Aspect, PiP, Cast (top-right)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
                 ) {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
@@ -712,8 +752,22 @@ private fun BdixCinemaPlayerScreen(
                         Text("${speeds[speedIndex]}x", color = Color.White, fontSize = 12.sp)
                     }
 
-                    IconButton(onClick = { showTracksDialog = true }) {
-                        Icon(Icons.Default.Subtitles, contentDescription = "Tracks", tint = Color.White)
+                    // Dedicated Multi-Audio Track Picker
+                    IconButton(onClick = { showAudioDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Audiotrack,
+                            contentDescription = "Audio Tracks",
+                            tint = if (selectedExternalAudioUrl != null) BdixColors.ImdbGold else Color.White
+                        )
+                    }
+
+                    // Dedicated Multi-Subtitle Track Picker
+                    IconButton(onClick = { showSubtitleDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Subtitles,
+                            contentDescription = "Subtitles",
+                            tint = if (ftpSubtitleTracks.isNotEmpty()) BdixColors.ImdbGold else Color.White
+                        )
                     }
 
                     IconButton(onClick = {
@@ -735,11 +789,7 @@ private fun BdixCinemaPlayerScreen(
                         Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White)
                     }
 
-                    IconButton(onClick = onOpenExternal) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "External Player", tint = Color.White)
-                    }
-
-                    // Cast button in top-right corner
+                    // Top-right Cast button
                     IconButton(onClick = onOpenCast) {
                         Icon(
                             imageVector = if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
@@ -749,7 +799,7 @@ private fun BdixCinemaPlayerScreen(
                     }
                 }
 
-                // Center Transport Controls
+                // Center Transport Buttons
                 if (!isBuffering && resolvingStatus == null && displayError == null) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(32.dp),
@@ -758,18 +808,14 @@ private fun BdixCinemaPlayerScreen(
                     ) {
                         IconButton(
                             onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) },
-                            modifier = Modifier
-                                .size(50.dp)
-                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                            modifier = Modifier.size(50.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape)
                         ) {
                             Icon(Icons.Default.Replay10, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(28.dp))
                         }
 
                         IconButton(
                             onClick = { if (player.isPlaying) player.pause() else player.play() },
-                            modifier = Modifier
-                                .size(64.dp)
-                                .background(BdixColors.Crimson, CircleShape)
+                            modifier = Modifier.size(64.dp).background(BdixColors.Crimson, CircleShape)
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -784,9 +830,7 @@ private fun BdixCinemaPlayerScreen(
                                 val target = (player.currentPosition + 10_000L).coerceAtMost(player.duration.coerceAtLeast(0L))
                                 player.seekTo(target)
                             },
-                            modifier = Modifier
-                                .size(50.dp)
-                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                            modifier = Modifier.size(50.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape)
                         ) {
                             Icon(Icons.Default.Forward10, contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(28.dp))
                         }
@@ -851,12 +895,7 @@ private fun BdixCinemaPlayerScreen(
                                 ) {
                                     Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "Next: ${nextEpisode.episodeCode}",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    Text("Next: ${nextEpisode.episodeCode}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -866,60 +905,140 @@ private fun BdixCinemaPlayerScreen(
         }
     }
 
-    if (showTracksDialog) {
-        TrackSelectorDialog(player = player, tracks = currentTracks, onDismiss = { showTracksDialog = false })
+    if (showAudioDialog) {
+        AudioTrackPickerDialog(
+            player = player,
+            tracks = currentTracks,
+            ftpAudioTracks = ftpAudioTracks,
+            selectedExternalAudioUrl = selectedExternalAudioUrl,
+            onSelectExternalAudio = { ext ->
+                onSelectExternalAudio(ext)
+                showAudioDialog = false
+            },
+            onDismiss = { showAudioDialog = false }
+        )
+    }
+
+    if (showSubtitleDialog) {
+        SubtitleTrackPickerDialog(
+            player = player,
+            tracks = currentTracks,
+            onDismiss = { showSubtitleDialog = false }
+        )
     }
 }
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun TrackSelectorDialog(
+private fun AudioTrackPickerDialog(
     player: ExoPlayer,
     tracks: Tracks,
+    ftpAudioTracks: List<ExternalTrack>,
+    selectedExternalAudioUrl: String?,
+    onSelectExternalAudio: (ExternalTrack?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
-    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = BdixColors.Surface,
         titleContentColor = Color.White,
         textContentColor = Color(0xFFCBD5E1),
-        title = { Text("Audio & Subtitles", fontWeight = FontWeight.Bold) },
+        title = { Text("Select Audio Track", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Audio Tracks", fontWeight = FontWeight.SemiBold, color = BdixColors.ImdbGold, fontSize = 13.sp)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                Text("Embedded Video Audio", fontWeight = FontWeight.SemiBold, color = BdixColors.ImdbGold, fontSize = 12.sp)
+
                 if (audioGroups.isEmpty()) {
-                    Text("Default Audio", fontSize = 13.sp)
+                    Text("Default Audio", color = Color.White, fontSize = 13.sp)
                 } else {
-                    audioGroups.forEachIndexed { idx, group ->
-                        val fmt = group.getTrackFormat(0)
-                        val label = listOfNotNull(fmt.label, fmt.language?.uppercase(), "Track ${idx + 1}")
-                            .distinct().joinToString(" • ")
-                        val selected = group.isSelected
-                        Text(
-                            text = (if (selected) "✓ " else "   ") + label,
-                            color = if (selected) Color.White else BdixColors.TextSecondary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    player.trackSelectionParameters = player.trackSelectionParameters
-                                        .buildUpon()
-                                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-                                        .build()
-                                    onDismiss()
-                                }
-                                .padding(vertical = 6.dp)
-                        )
+                    var counter = 0
+                    audioGroups.forEach { group ->
+                        for (trackIdx in 0 until group.length) {
+                            counter++
+                            val fmt = group.getTrackFormat(trackIdx)
+                            val label = formatAudioTrackLabel(fmt, counter)
+                            val selected = selectedExternalAudioUrl == null && group.isTrackSelected(trackIdx)
+                            Text(
+                                text = (if (selected) "✓  " else "    ") + label,
+                                color = if (selected) Color.White else BdixColors.TextSecondary,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (selectedExternalAudioUrl != null) {
+                                            onSelectExternalAudio(null)
+                                        }
+                                        player.trackSelectionParameters = player.trackSelectionParameters
+                                            .buildUpon()
+                                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                                            .build()
+                                        onDismiss()
+                                    }
+                                    .padding(vertical = 7.dp)
+                            )
+                        }
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
-                Text("Subtitles", fontWeight = FontWeight.SemiBold, color = BdixColors.ImdbGold, fontSize = 13.sp)
+                if (ftpAudioTracks.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider(color = BdixColors.SurfaceBorder)
+                    Spacer(Modifier.height(4.dp))
+                    Text("External FTP Audio Files", fontWeight = FontWeight.SemiBold, color = BdixColors.SkyBlue, fontSize = 12.sp)
+                    ftpAudioTracks.forEach { ext ->
+                        val selected = selectedExternalAudioUrl == ext.url
+                        Text(
+                            text = (if (selected) "✓  " else "    ") + ext.label,
+                            color = if (selected) BdixColors.ImdbGold else BdixColors.TextPrimary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectExternalAudio(ext) }
+                                .padding(vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = BdixColors.CrimsonSoft) }
+        }
+    )
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun SubtitleTrackPickerDialog(
+    player: ExoPlayer,
+    tracks: Tracks,
+    onDismiss: () -> Unit
+) {
+    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+    val subtitlesDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BdixColors.Surface,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFCBD5E1),
+        title = { Text("Select Subtitle Track", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 Text(
-                    text = "Disable Subtitles",
-                    color = BdixColors.TextSecondary,
+                    text = (if (subtitlesDisabled) "✓  " else "    ") + "Off (Disable Subtitles)",
+                    color = if (subtitlesDisabled) Color.White else BdixColors.TextSecondary,
+                    fontWeight = if (subtitlesDisabled) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = 13.sp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
@@ -929,28 +1048,48 @@ private fun TrackSelectorDialog(
                                 .build()
                             onDismiss()
                         }
-                        .padding(vertical = 6.dp)
+                        .padding(vertical = 7.dp)
                 )
-                textGroups.forEachIndexed { idx, group ->
-                    val fmt = group.getTrackFormat(0)
-                    val label = listOfNotNull(fmt.label, fmt.language?.uppercase(), "Subtitle ${idx + 1}")
-                        .distinct().joinToString(" • ")
-                    val selected = group.isSelected
-                    Text(
-                        text = (if (selected) "✓ " else "   ") + label,
-                        color = if (selected) Color.White else BdixColors.TextSecondary,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                player.trackSelectionParameters = player.trackSelectionParameters
-                                    .buildUpon()
-                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
-                                    .build()
-                                onDismiss()
-                            }
-                            .padding(vertical = 6.dp)
-                    )
+
+                if (textGroups.isEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("No embedded or FTP subtitle files found for this video.", color = BdixColors.TextMuted, fontSize = 12.sp)
+                } else {
+                    HorizontalDivider(color = BdixColors.SurfaceBorder)
+                    var counter = 0
+                    textGroups.forEach { group ->
+                        for (trackIdx in 0 until group.length) {
+                            counter++
+                            val fmt = group.getTrackFormat(trackIdx)
+                            val isExternalFtp = fmt.id?.startsWith("ftp_sub_") == true
+                            val langName = readableLanguage(fmt.language)
+                            val label = buildList {
+                                fmt.label?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    ?: langName?.let { add(it) }
+                                    ?: add("Subtitle $counter")
+                                if (isExternalFtp && fmt.label?.contains("FTP", true) != true) add("FTP File")
+                            }.joinToString(" • ")
+
+                            val selected = !subtitlesDisabled && group.isTrackSelected(trackIdx)
+                            Text(
+                                text = (if (selected) "✓  " else "    ") + label,
+                                color = if (selected) BdixColors.ImdbGold else BdixColors.TextPrimary,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        player.trackSelectionParameters = player.trackSelectionParameters
+                                            .buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                                            .build()
+                                        onDismiss()
+                                    }
+                                    .padding(vertical = 7.dp)
+                            )
+                        }
+                    }
                 }
             }
         },
@@ -958,6 +1097,57 @@ private fun TrackSelectorDialog(
             TextButton(onClick = onDismiss) { Text("Close", color = BdixColors.CrimsonSoft) }
         }
     )
+}
+
+@OptIn(UnstableApi::class)
+private fun formatAudioTrackLabel(fmt: Format, index: Int): String {
+    val lang = readableLanguage(fmt.language)
+    val channels = when (fmt.channelCount) {
+        1 -> "Mono"
+        2 -> "Stereo"
+        6 -> "5.1"
+        8 -> "7.1"
+        else -> null
+    }
+    val codec = when (fmt.sampleMimeType) {
+        MimeTypes.AUDIO_AC3 -> "AC3"
+        MimeTypes.AUDIO_E_AC3, MimeTypes.AUDIO_E_AC3_JOC -> "EAC3"
+        MimeTypes.AUDIO_DTS, MimeTypes.AUDIO_DTS_HD -> "DTS"
+        MimeTypes.AUDIO_AAC -> "AAC"
+        MimeTypes.AUDIO_OPUS -> "Opus"
+        MimeTypes.AUDIO_FLAC -> "FLAC"
+        MimeTypes.AUDIO_MPEG -> "MP3"
+        else -> null
+    }
+    return buildList {
+        add(fmt.label?.takeIf { it.isNotBlank() } ?: lang ?: "Audio Track $index")
+        if (lang != null && fmt.label != null && !fmt.label!!.contains(lang, true)) add(lang)
+        codec?.let { add(it) }
+        channels?.let { add(it) }
+    }.joinToString(" • ")
+}
+
+private fun readableLanguage(code: String?): String? {
+    val clean = code?.trim()?.takeIf { it.isNotBlank() && !it.equals("und", true) } ?: return null
+    val display = runCatching { Locale(clean).getDisplayLanguage(Locale.ENGLISH) }.getOrNull()
+    return display?.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() } ?: clean.uppercase()
+}
+
+private fun languageToIsoCode(langName: String): String = when (langName.lowercase()) {
+    "bangla", "bengali" -> "bn"
+    "hindi" -> "hi"
+    "english" -> "en"
+    "korean" -> "ko"
+    "tamil" -> "ta"
+    "telugu" -> "te"
+    "malayalam" -> "ml"
+    "japanese" -> "ja"
+    "chinese" -> "zh"
+    "spanish" -> "es"
+    "french" -> "fr"
+    "turkish" -> "tr"
+    "arabic" -> "ar"
+    else -> "und"
 }
 
 private fun formatDuration(ms: Long): String {

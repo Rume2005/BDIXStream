@@ -5,13 +5,12 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class ServerProtocol(val displayName: String) {
-    H5AI_INDEX("h5ai Index"),
     CIRCLEFTP_API("CircleFTP API"),
+    H5AI_INDEX("h5ai Index"),
     HTTP_DIRECTORY("HTTP Directory"),
     EMBY_JELLYFIN("Emby / Jellyfin"),
     FTP_NATIVE("Native FTP"),
     HTML_PORTAL("Web Portal"),
-    DEMO_SANDBOX("Demo Sandbox"),
     UNKNOWN("Auto-Detect")
 }
 
@@ -30,6 +29,15 @@ enum class MediaType(val label: String) {
     MOVIE("Movie"),
     TV_SERIES("TV Series")
 }
+
+@Immutable
+@Serializable
+data class ExternalTrack(
+    val label: String,
+    val language: String,
+    val url: String,
+    val mimeType: String
+)
 
 enum class SortOption(val label: String, val shortLabel: String) {
     IMDB_RATING_DESC("IMDb Rating (High → Low)", "IMDb ↓"),
@@ -55,7 +63,7 @@ data class LibraryFilter(
     val serverId: String? = null,
     val favoritesOnly: Boolean = false,
     val query: String = "",
-    val sortBy: SortOption = SortOption.IMDB_RATING_DESC
+    val sortBy: SortOption = SortOption.RECENTLY_ADDED
 ) {
     val activeFilterCount: Int
         get() = listOf(
@@ -105,12 +113,10 @@ data class AppSettings(
     val omdbApiKey: String = "",
     val tmdbApiKey: String = "",
     val enableTvMazeEnrichment: Boolean = true,
-    val enableDemoServer: Boolean = true,
     val autoConnectLowestLatency: Boolean = true,
     val activeServerId: String = "",
     val probeTimeoutMs: Int = 2200,
     val maxCrawlDepth: Int = 3,
-    val maxItemsPerServer: Int = 180,
-    val preferExternalPlayer: Boolean = false,
+    val maxItemsPerServer: Int = 200,
     val defaultPlaybackSpeed: Float = 1.0f
 )

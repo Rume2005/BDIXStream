@@ -149,18 +149,6 @@ class LanCastManager(
             }
     }
 
-    fun openExternalCastApp(activityContext: Context, title: String, streamUrl: String) {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(streamUrl), "video/*")
-            putExtra("title", title)
-            putExtra(Intent.EXTRA_TITLE, title)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val chooser = Intent.createChooser(intent, "Cast \"$title\" with...")
-        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { activityContext.startActivity(chooser) }
-    }
-
     private fun discoverGoogleCastNsd(out: MutableMap<String, CastDevice>) {
         val nsd = runCatching { context.getSystemService(Context.NSD_SERVICE) as? NsdManager }.getOrNull() ?: return
         val listener = object : NsdManager.DiscoveryListener {

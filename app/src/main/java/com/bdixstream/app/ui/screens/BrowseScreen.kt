@@ -90,6 +90,7 @@ fun CatalogGridScreen(
     availableGenres: List<String>,
     availableYears: List<Int>,
     serverBanner: ActiveServerBanner,
+    isLiveSearching: Boolean,
     isCastConnected: Boolean,
     onCastClick: () -> Unit,
     onServerPillClick: () -> Unit,
@@ -113,11 +114,21 @@ fun CatalogGridScreen(
             onCastClick = onCastClick
         )
 
+        if (isLiveSearching) {
+            androidx.compose.material3.LinearProgressIndicator(
+                color = BdixColors.Crimson,
+                trackColor = BdixColors.SurfaceElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+            )
+        }
+
         if (showSearchBar) {
             OutlinedTextField(
                 value = filter.query,
                 onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
-                placeholder = { Text("Search movies, series, language, genre, year...", color = BdixColors.TextMuted, fontSize = 13.sp) },
+                placeholder = { Text("Search live CircleFTP / BDIX movies & TV series...", color = BdixColors.TextMuted, fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BdixColors.TextSecondary) },
                 trailingIcon = {
                     if (filter.query.isNotEmpty()) {

@@ -1,5 +1,6 @@
 package com.bdixstream.app.data.remote
 
+import com.bdixstream.app.data.model.ExternalTrack
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -17,14 +18,15 @@ data class DirectoryEntry(
     val sizeBytes: Long? = null,
     val isVideo: Boolean = false,
     val isSubtitle: Boolean = false,
+    val isAudio: Boolean = false,
     val isImage: Boolean = false,
     val inlinePosterUrl: String? = null,
     val inlineImdbRating: Double? = null
 )
 
 /**
- * Parses Apache/Nginx/Caddy/lighttpd HTML autoindexes, h5ai JSON responses (including DhakaFlix shares),
- * and generic BDIX PHP/HTML media portal listings with safe URL normalization.
+ * Parses Apache/Nginx/Caddy/lighttpd HTML autoindexes, h5ai JSON responses,
+ * and BDIX media directories, classifying videos, multiple subtitle files, and external audio tracks.
  */
 object HttpDirectoryParser {
 
@@ -36,22 +38,20 @@ object HttpDirectoryParser {
 
     val SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "sub")
 
+    val AUDIO_EXTENSIONS = setOf("mka", "ac3", "eac3", "aac", "mp3", "flac", "ogg", "opus", "dts", "wav", "m4a")
+
     val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
     private val IGNORED_DIRS = setOf(
         "_h5ai", "cgi-bin", "assets", "static", "css", "js", "fonts", "images", "img",
         "icons", "wp-content", "wp-includes", "wp-admin", "thumbnails", "thumbs", "sample",
         "samples", "extras", "featurettes", "trailers", "software", "games", "pc games",
-        "android", "apps", "ebooks", "music", "mp3", "audio", "songs", "tutorial", "tutorials"
+        "android", "apps", "ebooks", "music", "mp3", "songs", "tutorial", "tutorials"
     )
 
     private val IMDB_REGEX = Regex("""(?i)imdb[:\s]*([0-9]\.[0-9])""")
     private val SIZE_REGEX = Regex("""(\d+(?:\.\d+)?)\s*(GB|MB|KB|GiB|MiB|KiB|G|M|K)\b""", RegexOption.IGNORE_CASE)
 
-    /**
-     * Parses h5ai POST API JSON response: {"items": [{"href": "/...", "size": 123, "time": ...}]}
-     * Properly preserves share prefixes (e.g., /DHAKA-FLIX-14/) and safely percent-encodes paths.
-     */
     fun parseH5aiJson(jsonBody: String, baseUrl: String): List<DirectoryEntry> {
         val root = runCatching { json.parseToJsonElement(jsonBody).jsonObject }.getOrNull()
             ?: return emptyList()
@@ -92,15 +92,13 @@ object HttpDirectoryParser {
                 sizeBytes = size,
                 isVideo = !isDir && ext in VIDEO_EXTENSIONS,
                 isSubtitle = !isDir && ext in SUBTITLE_EXTENSIONS,
+                isAudio = !isDir && ext in AUDIO_EXTENSIONS,
                 isImage = !isDir && ext in IMAGE_EXTENSIONS
             )
         }
         return entries.distinctBy { it.url }
     }
 
-    /**
-     * Parses Apache/Nginx/h5ai HTML directory listings and BDIX media portal pages.
-     */
     fun parseHtmlListing(html: String, pageUrl: String): List<DirectoryEntry> {
         val normalizedPageUrl = BdixNetworkFactory.normalizeMediaUrl(ensureTrailingSlash(pageUrl))
         val doc = Jsoup.parse(html, normalizedPageUrl)
@@ -135,18 +133,17 @@ object HttpDirectoryParser {
             if (absUrl.isEmpty() || !seen.add(absUrl)) continue
 
             val resolvedUri = runCatching { URI(absUrl) }.getOrNull() ?: continue
-            // Allow same-host links OR direct video links hosted on mirror subdomains (e.g. fs1.circleftp.net)
             val resolvedPath = resolvedUri.rawPath ?: ""
             val lastSegment = decodeSegment(resolvedPath.trimEnd('/').substringAfterLast('/'))
             val ext = lastSegment.substringAfterLast('.', "").lowercase()
             val isVideo = ext in VIDEO_EXTENSIONS
             val isSubtitle = ext in SUBTITLE_EXTENSIONS
+            val isAudio = ext in AUDIO_EXTENSIONS
             val isImage = ext in IMAGE_EXTENSIONS
 
             val sameHost = resolvedUri.host.equals(pageUri.host, ignoreCase = true)
-            if (!sameHost && !isVideo) continue
+            if (!sameHost && !isVideo && !isSubtitle && !isAudio) continue
 
-            // Skip links that go upward above current directory in autoindex
             if (sameHost && resolvedPath.length < pagePath.length && pagePath.startsWith(resolvedPath)) continue
             if (sameHost && resolvedPath.trimEnd('/') == pagePath.trimEnd('/')) continue
 
@@ -158,7 +155,7 @@ object HttpDirectoryParser {
             if (displayName.isBlank()) continue
 
             val isDirectory = rawHref.endsWith("/") ||
-                (!isVideo && !isSubtitle && !isImage && !lastSegment.contains('.'))
+                (!isVideo && !isSubtitle && !isAudio && !isImage && !lastSegment.contains('.'))
 
             if (isDirectory && displayName.lowercase() in IGNORED_DIRS) continue
 
@@ -176,12 +173,65 @@ object HttpDirectoryParser {
                 sizeBytes = sizeBytes,
                 isVideo = isVideo,
                 isSubtitle = isSubtitle,
+                isAudio = isAudio,
                 isImage = isImage,
                 inlinePosterUrl = poster?.let { BdixNetworkFactory.normalizeMediaUrl(it) },
                 inlineImdbRating = inlineRating
             )
         }
         return entries
+    }
+
+    fun buildExternalSubtitleTrack(fileName: String, url: String): ExternalTrack {
+        val ext = fileName.substringAfterLast('.', "srt").lowercase()
+        val mime = when (ext) {
+            "vtt" -> "text/vtt"
+            "ass", "ssa" -> "text/x-ssa"
+            else -> "application/x-subrip"
+        }
+        val lang = inferTrackLanguage(fileName)
+        val cleanName = fileName.substringBeforeLast('.').takeLast(32)
+        val label = if (lang != "Unknown") "$lang (.$ext) • $cleanName" else "$cleanName (.$ext)"
+        return ExternalTrack(label = label, language = lang, url = BdixNetworkFactory.normalizeMediaUrl(url), mimeType = mime)
+    }
+
+    fun buildExternalAudioTrack(fileName: String, url: String): ExternalTrack {
+        val ext = fileName.substringAfterLast('.', "mka").lowercase()
+        val mime = when (ext) {
+            "ac3" -> "audio/ac3"
+            "eac3" -> "audio/eac3"
+            "aac", "m4a" -> "audio/mp4a-latm"
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "ogg", "opus" -> "audio/ogg"
+            "dts" -> "audio/vnd.dts"
+            "wav" -> "audio/wav"
+            else -> "audio/x-matroska"
+        }
+        val lang = inferTrackLanguage(fileName)
+        val cleanName = fileName.substringBeforeLast('.').takeLast(32)
+        val label = if (lang != "Unknown") "$lang (FTP .$ext)" else "$cleanName (.$ext)"
+        return ExternalTrack(label = label, language = lang, url = BdixNetworkFactory.normalizeMediaUrl(url), mimeType = mime)
+    }
+
+    fun inferTrackLanguage(fileName: String): String {
+        val lower = fileName.lowercase()
+        return when {
+            Regex("""\b(ben|bangla|bengali|bn)\b""").containsMatchIn(lower) -> "Bangla"
+            Regex("""\b(hin|hindi|hi)\b""").containsMatchIn(lower) -> "Hindi"
+            Regex("""\b(eng|english|en)\b""").containsMatchIn(lower) -> "English"
+            Regex("""\b(kor|korean|ko)\b""").containsMatchIn(lower) -> "Korean"
+            Regex("""\b(tam|tamil|ta)\b""").containsMatchIn(lower) -> "Tamil"
+            Regex("""\b(tel|telugu|te)\b""").containsMatchIn(lower) -> "Telugu"
+            Regex("""\b(mal|malayalam|ml)\b""").containsMatchIn(lower) -> "Malayalam"
+            Regex("""\b(jpn|jap|japanese|ja)\b""").containsMatchIn(lower) -> "Japanese"
+            Regex("""\b(chi|zho|chinese|zh)\b""").containsMatchIn(lower) -> "Chinese"
+            Regex("""\b(spa|spanish|es)\b""").containsMatchIn(lower) -> "Spanish"
+            Regex("""\b(fre|fra|french|fr)\b""").containsMatchIn(lower) -> "French"
+            Regex("""\b(tur|turkish|tr)\b""").containsMatchIn(lower) -> "Turkish"
+            Regex("""\b(ara|arabic|ar)\b""").containsMatchIn(lower) -> "Arabic"
+            else -> "Unknown"
+        }
     }
 
     fun isDirectoryListingHtml(html: String): Boolean {
@@ -197,9 +247,7 @@ object HttpDirectoryParser {
         html.contains("_h5ai", ignoreCase = true) || html.contains("powered by h5ai", ignoreCase = true)
 
     fun extractHtmlTitle(html: String): String? =
-        runCatching {
-            Jsoup.parse(html).title().trim().takeIf { it.isNotBlank() }
-        }.getOrNull()
+        runCatching { Jsoup.parse(html).title().trim().takeIf { it.isNotBlank() } }.getOrNull()
 
     private fun resolveFallbackUrl(base: String, href: String): String {
         val origin = BdixNetworkFactory.originOf(base) ?: return href

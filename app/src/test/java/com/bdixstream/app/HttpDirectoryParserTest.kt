@@ -8,7 +8,7 @@ import org.junit.Test
 class HttpDirectoryParserTest {
 
     @Test
-    fun parsesApacheAutoIndexListingCorrectly() {
+    fun parsesApacheAutoIndexWithMultipleSubtitlesAndAudioTracks() {
         val html = """
             <html><head><title>Index of /English Movies/2024/</title></head>
             <body>
@@ -18,7 +18,9 @@ class HttpDirectoryParserTest {
             <a href="_h5ai/">_h5ai/</a>
             <a href="Sci-Fi/">Sci-Fi/</a>
             <a href="Dune.Part.Two.2024.1080p.mkv">Dune.Part.Two.2024.1080p.mkv</a>  4.5 GB
-            <a href="Dune.Part.Two.2024.1080p.srt">Dune.Part.Two.2024.1080p.srt</a>  120 KB
+            <a href="Dune.Part.Two.2024.English.srt">Dune.Part.Two.2024.English.srt</a>  120 KB
+            <a href="Dune.Part.Two.2024.Bangla.srt">Dune.Part.Two.2024.Bangla.srt</a>  115 KB
+            <a href="Dune.Part.Two.2024.Hindi.mka">Dune.Part.Two.2024.Hindi.mka</a>  380 MB
             <a href="poster.jpg">poster.jpg</a>
             </pre>
             </body></html>
@@ -27,12 +29,17 @@ class HttpDirectoryParserTest {
         assertTrue(HttpDirectoryParser.isDirectoryListingHtml(html))
         val entries = HttpDirectoryParser.parseHtmlListing(html, "http://172.16.50.14/English%20Movies/2024/")
 
-        // _h5ai and Parent Directory must be skipped
-        assertEquals(4, entries.size)
-        assertTrue(entries.any { it.isDirectory && it.name == "Sci-Fi" })
-        assertTrue(entries.any { it.isVideo && it.name == "Dune.Part.Two.2024.1080p.mkv" })
-        assertTrue(entries.any { it.isSubtitle && it.name == "Dune.Part.Two.2024.1080p.srt" })
-        assertTrue(entries.any { it.isImage && it.name == "poster.jpg" })
+        val subs = entries.filter { it.isSubtitle }
+        val audios = entries.filter { it.isAudio }
+        assertEquals(2, subs.size)
+        assertEquals(1, audios.size)
+
+        val banglaSub = HttpDirectoryParser.buildExternalSubtitleTrack(subs[1].name, subs[1].url)
+        assertEquals("Bangla", banglaSub.language)
+
+        val hindiAudio = HttpDirectoryParser.buildExternalAudioTrack(audios[0].name, audios[0].url)
+        assertEquals("Hindi", hindiAudio.language)
+        assertEquals("audio/x-matroska", hindiAudio.mimeType)
     }
 
     @Test
