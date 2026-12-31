@@ -117,6 +117,12 @@ interface MediaItemDao {
     @Query("UPDATE media_items SET lastPlayedAt = :playedAt, lastPositionMs = :positionMs, durationMs = :durationMs WHERE id = :mediaId")
     suspend fun updatePlaybackProgress(mediaId: String, playedAt: Long, positionMs: Long, durationMs: Long)
 
+    @Query("DELETE FROM media_items WHERE remotePostId LIKE 'dir:%' OR streamUrl LIKE '%/'")
+    suspend fun purgeDirectLinkItems()
+
+    @Query("SELECT COUNT(*) FROM media_items WHERE remotePostId IS NOT NULL AND remotePostId NOT LIKE 'dir:%'")
+    suspend fun countLiveApiItems(): Int
+
     @Query("DELETE FROM media_items WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)
 

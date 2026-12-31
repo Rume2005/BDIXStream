@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -149,7 +151,8 @@ fun MediaDetailScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(BdixColors.Background),
+            .background(BdixColors.Background)
+            .navigationBarsPadding(),
         contentPadding = PaddingValues(bottom = 32.dp)
     ) {
         item(key = "detail_hero") {
@@ -175,7 +178,8 @@ fun MediaDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     IconButton(
                         onClick = onBack,
@@ -355,8 +359,9 @@ fun MediaDetailScreen(
                 Spacer(Modifier.height(14.dp))
 
                 // Play + Watch Later action row (clean, no CircleFTP/multi-audio banner)
+                val targetEpisode = seasonEpisodes.firstOrNull() ?: episodes.firstOrNull()
                 val primaryCta = when {
-                    isEpisodic && episodes.isNotEmpty() -> "Play ${episodes.first().episodeCode}"
+                    isEpisodic && targetEpisode != null -> "Play ${targetEpisode.episodeCode}"
                     isLoadingDetail -> "Loading..."
                     media.lastPositionMs > 5_000L -> "Resume"
                     else -> "Play Now"
@@ -368,8 +373,8 @@ fun MediaDetailScreen(
                 ) {
                     Button(
                         onClick = {
-                            if (isEpisodic && episodes.isNotEmpty()) {
-                                onPlayEpisode(media, episodes.first())
+                            if (isEpisodic && targetEpisode != null) {
+                                onPlayEpisode(media, targetEpisode)
                             } else {
                                 onPlayMedia(media)
                             }

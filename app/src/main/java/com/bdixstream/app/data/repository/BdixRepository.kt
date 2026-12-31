@@ -19,6 +19,7 @@ import com.bdixstream.app.data.remote.BdixServerScanner
 import com.bdixstream.app.data.remote.CircleFtpApi
 import com.bdixstream.app.data.remote.CircleFtpDirectLinks
 import com.bdixstream.app.data.remote.CircleFtpPreloadedCatalog
+import com.bdixstream.app.data.remote.DirectLinkListingResult
 import com.bdixstream.app.data.remote.MetadataEnricher
 import com.bdixstream.app.data.remote.ResolvedStream
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +104,9 @@ class BdixRepository(
             )
         }
 
+        // Clean up any legacy Direct Link folder rows from v1.6.0 so main catalog stays fast and crash-free
+        runCatching { mediaDao.purgeDirectLinkItems() }
+
         // Seed curated preloaded Movies, TV Series & TV Shows (plays live from http://new.circleftp.net/)
         val existingMedia = mediaDao.getMediaByServer(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
         if (existingMedia.isEmpty()) {
@@ -113,8 +117,28 @@ class BdixRepository(
     }
 
     /**
+     * Prevents unnecessary re-syncing every time the app opens:
+     * Returns true ONLY if CircleFTP has not synced live API titles yet or last sync was > 6 hours ago.
+     */
+    suspend fun shouldAutoSyncOnLaunch(): Boolean = withContext(Dispatchers.IO) {
+        val server = serverDao.getServerById(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID) ?: return@withContext true
+        val liveCount = runCatching { mediaDao.countLiveApiItems() }.getOrDefault(0)
+        if (liveCount < 20) return@withContext true
+        val lastSynced = server.lastSyncedAt ?: return@withContext true
+        (System.currentTimeMillis() - lastSynced) >= AUTO_SYNC_COOLDOWN_MS
+    }
+
+    /**
+     * Live on-demand Direct Link folder listing for the top-left 3-line "More" menu.
+     */
+    suspend fun browseDirectLinkDirectory(
+        url: String,
+        fallbackUrl: String? = null
+    ): DirectLinkListingResult = crawler.browseDirectLinkDirectory(url, fallbackUrl)
+
+    /**
      * Connects directly to CircleFTP (`http://new.circleftp.net:5000/api` with `15.1.1.50:5000` failover),
-     * syncs live Movies, TV Series & TV Shows, and deduplicates cleanly against preloaded titles.
+     * syncs live Movies & TV Series, and deduplicates cleanly against preloaded titles.
      */
     suspend fun syncCircleFtpDirect(
         onCrawlProgress: (CrawlProgress) -> Unit = {}
@@ -149,7 +173,7 @@ class BdixRepository(
     }
 
     /**
-     * Live CircleFTP pagination for Movies, TV Series, or TV Shows tabs.
+     * Live CircleFTP pagination for Movies or TV Series tabs.
      */
     suspend fun loadMoreCircleFtpMedia(
         mediaType: MediaType,
@@ -165,15 +189,14 @@ class BdixRepository(
         val merged = mergeDedupingPreloaded(batch.items, existing)
         val existingIds = existing.mapTo(mutableSetOf()) { it.id }
         val newlyAdded = merged.count { it.id !in existingIds }
-        mediaDao.upsertAll(merged)
+        merged.chunked(250).forEach { mediaDao.upsertAll(it) }
         refreshServerCountsFromDb(circleServer.id)
         newlyAdded to batch.hasMorePages
     }
 
     /**
-     * Real-time CircleFTP search across BOTH:
-     * 1. CircleFTP REST API (`GET http://new.circleftp.net:5000/api/posts?searchTerm=...`)
-     * 2. ALL 29 non-Games/non-Software CircleFTP Direct Link sections (`index`, `index1`, `index2`, `ftp3..ftp17`)
+     * Fast, crash-safe real-time CircleFTP REST API search (`GET /api/posts?searchTerm=...`).
+     * Never launches heavy Direct Link crawls while typing.
      */
     suspend fun searchLiveOnCircleFtp(query: String): List<MediaItemEntity> = withContext(Dispatchers.IO) {
         val clean = query.trim()
@@ -181,27 +204,26 @@ class BdixRepository(
         val circleServer = serverDao.getServerById(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
             ?: BdixServerRegistry.circleFtpServer()
 
-        val (apiFound, directFound) = coroutineScope {
-            val apiJob = async { runCatching { crawler.searchCircleFtpLive(circleServer, clean) }.getOrDefault(emptyList()) }
-            val directJob = async { runCatching { crawler.searchCircleFtpDirectLinksLive(circleServer, clean) }.getOrDefault(emptyList()) }
-            apiJob.await() to directJob.await()
+        val found = try {
+            crawler.searchCircleFtpLive(circleServer, clean)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
         }
-
-        val combined = (apiFound + directFound).distinctBy { it.id }
-        if (combined.isEmpty()) return@withContext emptyList()
+        if (found.isEmpty()) return@withContext emptyList()
 
         val existing = mediaDao.getMediaByServer(circleServer.id)
-        val merged = mergeDedupingPreloaded(combined, existing)
-        merged.chunked(500).forEach { chunk -> mediaDao.upsertAll(chunk) }
+        val merged = mergeDedupingPreloaded(found, existing)
+        merged.chunked(250).forEach { chunk -> mediaDao.upsertAll(chunk) }
         refreshServerCountsFromDb(circleServer.id)
         merged
     }
 
     /**
      * Real-time detail loader:
-     * 1. Resolves CircleFTP Direct Link folder entries (`index`, `index1`, `index2`, `ftp3..ftp17`),
-     *    preloaded `circleftp://resolve?...`, OR `/api/posts/{id}` items into real playable
-     *    video streams, Seasons/Episodes, and FTP subtitles/audio directly from CircleFTP.
+     * 1. Resolves preloaded `circleftp://resolve?...` OR `/api/posts/{id}` items into real playable
+     *    CircleFTP streams & ALL Seasons/Episodes directly from `http://new.circleftp.net/`.
      * 2. Enriches missing IMDb rating, poster, or synopsis on the fly via zero-key IMDb/TVMaze/Wikipedia.
      */
     suspend fun ensureRealTimeDetailsLoaded(mediaId: String): MediaItemEntity? = withContext(Dispatchers.IO) {
@@ -209,11 +231,12 @@ class BdixRepository(
         val server = serverDao.getServerById(item.serverId) ?: BdixServerRegistry.circleFtpServer()
 
         val isDirectLinkFolder = CircleFtpDirectLinks.isDirectLinkFolderItem(item)
+        val existingEps = episodeDao.getEpisodesForSeries(item.id)
         val needsStreamResolve = isDirectLinkFolder ||
             CircleFtpApi.isCircleResolveUrl(item.streamUrl) ||
             item.streamUrl.contains("/api/posts/", ignoreCase = true) ||
             ((item.mediaType == MediaType.TV_SERIES || item.mediaType == MediaType.TV_SHOW) &&
-                episodeDao.getEpisodesForSeries(item.id).isEmpty())
+                existingEps.isEmpty())
 
         if (needsStreamResolve) {
             val detail = if (isDirectLinkFolder) {
@@ -221,9 +244,6 @@ class BdixRepository(
                     ?: crawler.fetchCircleFtpPostDetail(server, item)
             } else {
                 crawler.fetchCircleFtpPostDetail(server, item)
-                    ?: if (item.folderUrl.startsWith("http", true) && !item.folderUrl.contains("/api/posts/", true)) {
-                        crawler.resolveDirectLinkDetail(server, item)
-                    } else null
             }
             if (detail != null) {
                 item = detail.updatedItem.copy(
@@ -245,7 +265,7 @@ class BdixRepository(
                 if (detail.episodes.isNotEmpty()) {
                     episodeDao.deleteByMedia(item.id)
                     detail.episodes.map { it.copy(mediaItemId = item.id) }
-                        .chunked(500)
+                        .chunked(250)
                         .forEach { chunk -> episodeDao.upsertAll(chunk) }
                 }
             }
@@ -276,7 +296,7 @@ class BdixRepository(
             crawler.crawlServer(
                 server = server,
                 maxDepth = settings.maxCrawlDepth,
-                maxItems = 50_000,
+                maxItems = 1_200,
                 onProgress = onProgress
             )
         } catch (err: Exception) {
@@ -466,5 +486,9 @@ class BdixRepository(
         val preloaded = CircleFtpPreloadedCatalog.buildInitialItems()
         mediaDao.upsertAll(preloaded)
         refreshServerCountsFromDb(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
+    }
+
+    companion object {
+        private const val AUTO_SYNC_COOLDOWN_MS = 6L * 60L * 60L * 1000L // 6 hours
     }
 }

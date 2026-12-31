@@ -282,6 +282,84 @@ object CircleFtpDirectLinks {
         )
     )
 
+    data class DirectLinkGroup(
+        val id: String,
+        val title: String,
+        val sources: List<DirectLinkSource>
+    )
+
+    /**
+     * Exact top-left 3-line "More" -> Direct Link category structure mirroring `http://new.circleftp.net/`
+     * (strictly excluding Games & Software).
+     */
+    val DIRECT_LINK_GROUPS: List<DirectLinkGroup> by lazy {
+        val byId = SOURCES.associateBy { it.id }
+        listOf(
+            DirectLinkGroup(
+                id = "group_movies",
+                title = "Movies",
+                sources = listOfNotNull(
+                    byId["dl_anim_movies"],
+                    byId["dl_anim_dub_movies"],
+                    byId["dl_eng_movies_1"],
+                    byId["dl_eng_movies_2"],
+                    byId["dl_eng_dub_1"],
+                    byId["dl_eng_dub_2"],
+                    byId["dl_foreign_movies"],
+                    byId["dl_hindi_movies"],
+                    byId["dl_south_1"],
+                    byId["dl_south_2"],
+                    byId["dl_south_dub_1"],
+                    byId["dl_south_dub_2"]
+                )
+            ),
+            DirectLinkGroup(
+                id = "group_series",
+                title = "TV Series",
+                sources = listOfNotNull(
+                    byId["dl_series_ftp4"],
+                    byId["dl_series_ftp6"],
+                    byId["dl_series_ftp7"],
+                    byId["dl_series_ftp9"],
+                    byId["dl_series_ftp10"],
+                    byId["dl_series_ftp11"],
+                    byId["dl_series_ftp12"],
+                    byId["dl_anime_1"],
+                    byId["dl_anime_2"],
+                    byId["dl_hindi_series"],
+                    byId["dl_dubbed_series"]
+                )
+            ),
+            DirectLinkGroup(
+                id = "group_indian_tv",
+                title = "Indian TV Shows",
+                sources = listOfNotNull(byId["dl_indian_tv"])
+            ),
+            DirectLinkGroup(
+                id = "group_awards",
+                title = "Award Shows",
+                sources = listOfNotNull(byId["dl_eng_awards"], byId["dl_hindi_awards"])
+            ),
+            DirectLinkGroup(
+                id = "group_wwe",
+                title = "WWE Wrestling",
+                sources = listOfNotNull(byId["dl_wwe"])
+            ),
+            DirectLinkGroup(
+                id = "group_documentary",
+                title = "Documentary",
+                sources = listOfNotNull(byId["dl_documentary"])
+            ),
+            DirectLinkGroup(
+                id = "group_tutorials",
+                title = "Tutorial & Courses",
+                sources = listOfNotNull(byId["dl_tutorials"])
+            )
+        )
+    }
+
+    fun findSourceById(id: String): DirectLinkSource? = SOURCES.firstOrNull { it.id == id }
+
     private val EXCLUDED_FOLDER_REGEX = Regex(
         """(?i)(^|\b)(games?\s*-\s*pc|pc\s*games?|console\s*games?|consoles?\s*game|android\s*apps|mobile\s*apps|software|softwares?|apk|iso|crack|repack|driver|drivers|windows\s*os|linux\s*iso)(\b|$)"""
     )

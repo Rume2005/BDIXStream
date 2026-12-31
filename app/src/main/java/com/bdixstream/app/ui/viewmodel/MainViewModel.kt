@@ -83,7 +83,27 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
-    val homeSections: StateFlow<HomeSections> = allMedia
+    /**
+     * Ignores playback-progress-only Room updates (`lastPlayedAt`/`lastPositionMs`/`durationMs`)
+     * so returning from PlayerActivity NEVER triggers laggy Home/Grid recomputation!
+     */
+    private val stableCatalogFlow: Flow<List<MediaItemEntity>> = allMedia.distinctUntilChanged { old, new ->
+        if (old.size != new.size) return@distinctUntilChanged false
+        for (i in old.indices) {
+            val a = old[i]
+            val b = new[i]
+            if (a.id != b.id || a.title != b.title || a.posterUrl != b.posterUrl ||
+                a.imdbRating != b.imdbRating || a.isFavorite != b.isFavorite ||
+                a.isWatchLater != b.isWatchLater || a.seasonCount != b.seasonCount ||
+                a.episodeCount != b.episodeCount
+            ) {
+                return@distinctUntilChanged false
+            }
+        }
+        true
+    }
+
+    val homeSections: StateFlow<HomeSections> = stableCatalogFlow
         .map { items ->
             val topRated = items.sortedWith(
                 compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
@@ -137,14 +157,14 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     private val _searchFilter = MutableStateFlow(LibraryFilter(mediaType = null, sortBy = SortOption.IMDB_RATING_DESC))
     val searchFilter: StateFlow<LibraryFilter> = _searchFilter.asStateFlow()
 
-    val filteredMovies: StateFlow<List<MediaItemEntity>> = combine(allMedia, _moviesFilter) { items, f ->
+    val filteredMovies: StateFlow<List<MediaItemEntity>> = combine(stableCatalogFlow, _moviesFilter) { items, f ->
         LibraryQueryEngine.applyFilterAndSort(items, f.copy(mediaType = MediaType.MOVIE))
     }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val filteredSeries: StateFlow<List<MediaItemEntity>> = combine(allMedia, _seriesFilter) { items, f ->
+    val filteredSeries: StateFlow<List<MediaItemEntity>> = combine(stableCatalogFlow, _seriesFilter) { items, f ->
         val seriesPool = items.filter { it.mediaType == MediaType.TV_SERIES || it.mediaType == MediaType.TV_SHOW }
         LibraryQueryEngine.applyFilterAndSort(seriesPool, f.copy(mediaType = null))
     }
@@ -152,7 +172,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val filteredSearch: StateFlow<List<MediaItemEntity>> = combine(allMedia, _searchFilter) { items, f ->
+    val filteredSearch: StateFlow<List<MediaItemEntity>> = combine(stableCatalogFlow, _searchFilter) { items, f ->
         if (f.mediaType == MediaType.TV_SERIES) {
             val seriesPool = items.filter { it.mediaType == MediaType.TV_SERIES || it.mediaType == MediaType.TV_SHOW }
             LibraryQueryEngine.applyFilterAndSort(seriesPool, f.copy(mediaType = null))
@@ -164,19 +184,19 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val availableLanguages: StateFlow<List<String>> = allMedia
+    val availableLanguages: StateFlow<List<String>> = stableCatalogFlow
         .map { LibraryQueryEngine.availableLanguages(it) }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val availableGenres: StateFlow<List<String>> = allMedia
+    val availableGenres: StateFlow<List<String>> = stableCatalogFlow
         .map { LibraryQueryEngine.availableGenres(it) }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val availableYears: StateFlow<List<Int>> = allMedia
+    val availableYears: StateFlow<List<Int>> = stableCatalogFlow
         .map { LibraryQueryEngine.availableYears(it) }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
@@ -227,12 +247,12 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         val circle = srvList.firstOrNull()
         val online = circle?.status == ServerStatus.ONLINE
         val pill = when {
-            crawl != null && !crawl.isFinished -> "Syncing CircleFTP..."
+            crawl != null && !crawl.isFinished -> "Syncing..."
             circle != null && online -> {
                 val ms = circle.latencyMs?.let { " • ${it}ms" }.orEmpty()
                 "CircleFTP$ms"
             }
-            else -> "CircleFTP Ready"
+            else -> "CircleFTP"
         }
         ActiveServerBanner(
             activeServer = circle,
@@ -247,13 +267,11 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     init {
         viewModelScope.launch {
             repository.initializeIfNeeded()
-            // Start zero-key IMDb/TVMaze poster & metadata hydration in parallel with live CircleFTP sync
-            launch {
-                runCatching { repository.enrichUnenrichedMedia(limit = 60) }
+            // Only auto-sync on startup if not yet synced or cooldown (>6h) expired — instant app open!
+            if (repository.shouldAutoSyncOnLaunch()) {
+                syncCircleFtp(silent = true)
             }
-            syncCircleFtp(silent = true)
         }
-        refreshNetworkDiagnostics()
     }
 
     fun observeMediaById(id: String): Flow<MediaItemEntity?> = repository.observeMediaById(id)
@@ -412,15 +430,22 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             return
         }
         liveSearchJob = viewModelScope.launch {
-            if (!immediate) delay(350L)
-            _isLiveSearching.value = true
-            _liveSearchNote.value = "Searching CircleFTP & Direct Links for \"$trimmed\"..."
-            val liveHits = runCatching { repository.searchLiveOnCircleFtp(trimmed) }.getOrDefault(emptyList())
-            _isLiveSearching.value = false
-            _liveSearchNote.value = if (liveHits.isNotEmpty()) {
-                "Found ${liveHits.size} live title${if (liveHits.size == 1) "" else "s"} across CircleFTP & Direct Links"
-            } else {
-                null
+            try {
+                if (!immediate) delay(350L)
+                _isLiveSearching.value = true
+                _liveSearchNote.value = "Searching CircleFTP for \"$trimmed\"..."
+                val liveHits = repository.searchLiveOnCircleFtp(trimmed)
+                _liveSearchNote.value = if (liveHits.isNotEmpty()) {
+                    "Found ${liveHits.size} live title${if (liveHits.size == 1) "" else "s"} on CircleFTP"
+                } else {
+                    "No API match • Try More (☰) Direct Links"
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                _liveSearchNote.value = "Showing offline catalog • Try More (☰) Direct Links"
+            } finally {
+                _isLiveSearching.value = false
             }
         }
     }

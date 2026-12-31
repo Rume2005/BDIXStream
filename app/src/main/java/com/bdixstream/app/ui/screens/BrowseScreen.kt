@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -105,9 +106,11 @@ fun CatalogGridScreen(
     canLoadMore: Boolean = false,
     onLoadMore: (() -> Unit)? = null,
     isCastConnected: Boolean,
+    onMenuClick: (() -> Unit)? = null,
     onCastClick: () -> Unit,
     onSearchClick: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
+    onOpenMoreMenu: (() -> Unit)? = null,
     onRefreshCircleFtp: () -> Unit,
     onUpdateFilter: ((LibraryFilter) -> LibraryFilter) -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit
@@ -115,8 +118,9 @@ fun CatalogGridScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+    val uniqueItems = remember(items) { items.distinctBy { it.id } }
 
-    val reachedBottom by remember(items.size, canLoadMore, isLoadingMore) {
+    val reachedBottom by remember(uniqueItems.size, canLoadMore, isLoadingMore) {
         derivedStateOf {
             val total = gridState.layoutInfo.totalItemsCount
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -140,6 +144,7 @@ fun CatalogGridScreen(
             serverPillText = serverBanner.statusText,
             isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
+            onMenuClick = onMenuClick,
             onBackClick = onBackClick,
             onServerPillClick = onRefreshCircleFtp,
             onSearchClick = onSearchClick,
@@ -160,7 +165,7 @@ fun CatalogGridScreen(
             OutlinedTextField(
                 value = filter.query,
                 onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
-                placeholder = { Text("Search CircleFTP & Direct Link movies, series...", color = BdixColors.TextMuted, fontSize = 13.sp) },
+                placeholder = { Text("Search CircleFTP movies & TV series...", color = BdixColors.TextMuted, fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BdixColors.TextSecondary) },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -320,7 +325,7 @@ fun CatalogGridScreen(
             Spacer(Modifier.weight(1f))
 
             Text(
-                text = "${items.size} titles",
+                text = "${uniqueItems.size} titles",
                 color = BdixColors.TextSecondary,
                 fontSize = 12.sp
             )
@@ -387,23 +392,35 @@ fun CatalogGridScreen(
         }
 
         // Optimized Adaptive Poster Grid
-        if (items.isEmpty()) {
+        if (uniqueItems.isEmpty()) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(32.dp)
+                    .then(if (onBackClick != null) Modifier.navigationBarsPadding() else Modifier)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("No matching titles found", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Try adjusting your language, genre, release year, or IMDb rating filters.",
+                        if (showSearchBar) "Can't find it on the main CircleFTP API? Browse Direct Links in the More (☰) menu."
+                        else "Try adjusting your language, genre, release year, or IMDb rating filters.",
                         color = BdixColors.TextSecondary,
                         fontSize = 13.sp
                     )
+                    if (showSearchBar && onOpenMoreMenu != null) {
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = onOpenMoreMenu,
+                            colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Browse Direct Links (More)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        }
+                    }
                     if (filter.activeFilterCount > 0 || filter.query.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(10.dp))
                         TextButton(onClick = {
                             onUpdateFilter { LibraryFilter(mediaType = fixedMediaType, sortBy = it.sortBy) }
                         }) {
@@ -419,9 +436,11 @@ fun CatalogGridScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (onBackClick != null) Modifier.navigationBarsPadding() else Modifier)
             ) {
-                items(items, key = { it.id }, contentType = { "poster" }) { media ->
+                items(uniqueItems, key = { it.id }, contentType = { "poster" }) { media ->
                     MediaPosterCard(
                         item = media,
                         onClick = { onOpenDetail(media) }

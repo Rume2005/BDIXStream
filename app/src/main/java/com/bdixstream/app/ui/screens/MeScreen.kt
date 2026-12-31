@@ -116,6 +116,7 @@ fun MeScreen(
     enrichProgress: EnrichProgress?,
     isBusySyncing: Boolean,
     isCastConnected: Boolean,
+    onMenuClick: () -> Unit,
     onSearchClick: () -> Unit,
     onCastClick: () -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit,
@@ -153,6 +154,7 @@ fun MeScreen(
             serverPillText = if (activeView == ME_VIEW_MENU) serverBanner.statusText else null,
             isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
+            onMenuClick = if (activeView == ME_VIEW_MENU) onMenuClick else null,
             onBackClick = if (activeView != ME_VIEW_MENU) ({ activeView = ME_VIEW_MENU }) else null,
             onServerPillClick = onRefreshCircleFtp,
             onSearchClick = onSearchClick,
@@ -922,7 +924,7 @@ private fun MeSettingsSection(
                     Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (isBusySyncing) "Syncing CircleFTP & Direct Links..." else "Sync CircleFTP & Direct Links",
+                        text = if (isBusySyncing) "Syncing CircleFTP..." else "Sync CircleFTP Catalog",
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -1021,9 +1023,9 @@ private fun AppInfoCard(refreshRateInfo: RefreshRateInfo) {
         AppInfoRow("App Name", "Streamer")
         AppInfoRow("Version", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
         AppInfoRow("Bandwidth", "Unlimited (Uncapped BDIX Line Rate)")
-        AppInfoRow("Audio & Video Engine", "Media3 ExoPlayer 1.4.1 + FFmpeg (EAC3 5.1 / AC3 / DTS)")
+        AppInfoRow("Audio & Video Engine", "Media3 ExoPlayer 1.4.1 + 16KB FFmpeg + 3x Audio Boost")
         AppInfoRow("Display Refresh Rate", "${refreshRateInfo.activeHz} Hz (Max ${refreshRateInfo.maxSupportedHz} Hz)")
-        AppInfoRow("Media Source", "CircleFTP API + 29 Direct Link Servers")
+        AppInfoRow("Media Source", "CircleFTP API + Direct Link Browser (More ☰)")
         AppInfoRow("Device", "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}")
     }
 }

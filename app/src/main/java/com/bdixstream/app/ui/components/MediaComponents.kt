@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -70,8 +72,8 @@ private val PlaceholderPalettes = listOf(
 )
 
 /**
- * Shared top app bar with screen branding/title, optional back arrow, optional status pill,
- * and persistent top-right Search + Cast buttons.
+ * Shared top app bar with top-left 3-line "More" menu (or back arrow), screen branding/title,
+ * optional status pill, and persistent top-right Search + Cast buttons.
  */
 @Composable
 fun BdixTopBar(
@@ -80,23 +82,34 @@ fun BdixTopBar(
     serverPillText: String? = null,
     isServerOnline: Boolean = false,
     isCastConnected: Boolean = false,
+    onMenuClick: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     onServerPillClick: (() -> Unit)? = null,
     onSearchClick: (() -> Unit)? = null,
     onCastClick: () -> Unit
 ) {
+    val hasLeadingIcon = onBackClick != null || onMenuClick != null
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .background(BdixColors.Background)
-            .padding(start = if (onBackClick != null) 4.dp else 16.dp, end = 6.dp, top = 10.dp, bottom = 6.dp)
+            .statusBarsPadding()
+            .padding(start = if (hasLeadingIcon) 4.dp else 16.dp, end = 6.dp, top = 8.dp, bottom = 6.dp)
     ) {
         if (onBackClick != null) {
             IconButton(onClick = onBackClick) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
+                    tint = BdixColors.TextPrimary
+                )
+            }
+        } else if (onMenuClick != null) {
+            IconButton(onClick = onMenuClick) {
+                Icon(
+                    imageVector = Icons.Default.Menu,
+                    contentDescription = "More",
                     tint = BdixColors.TextPrimary
                 )
             }
@@ -122,10 +135,11 @@ fun BdixTopBar(
             Text(
                 text = title,
                 color = BdixColors.TextPrimary,
-                fontSize = 21.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
         }
 

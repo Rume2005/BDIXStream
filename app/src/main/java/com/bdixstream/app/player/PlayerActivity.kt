@@ -98,6 +98,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -106,6 +107,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -113,6 +115,9 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp4.Mp4Extractor
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.bdixstream.app.BdixStreamApplication
@@ -177,11 +182,19 @@ class PlayerActivity : ComponentActivity() {
 
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+            .setMp4ExtractorFlags(Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
+            .setTsExtractorFlags(
+                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+            )
+            .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 4)
 
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
-        // FFmpeg software audio decoder (EAC3 5.1 / E-AC-3 JOC / AC3 / DTS / TrueHD) + 5.1->Stereo downmix
-        val renderersFactory = BdixRenderersFactory(this)
+        // Official 16 KB FFmpeg audio decoder (EAC3 5.1 / E-AC-3 JOC / AC3 / DTS / TrueHD) + 5.1->Stereo + 3x loud boost
+        val volumeBoostProcessor = VolumeBoostAudioProcessor(VolumeBoostAudioProcessor.DEFAULT_GAIN)
+        val renderersFactory = BdixRenderersFactory(this, volumeBoostProcessor)
 
         // Uncapped bandwidth load control: ZERO byte ceiling (C.LENGTH_UNSET), 256 KB allocator chunks,
         // fast 1s startup, and up to 120s read-ahead buffer at full BDIX line speed
@@ -222,7 +235,10 @@ class PlayerActivity : ComponentActivity() {
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
-            .build()
+            .build().apply {
+                // Fast, responsive keyframe seeking for large BDIX MKV/MP4/TS files (e.g. Odyssey 2026)
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            }
 
         exoPlayer = player
 
@@ -237,6 +253,7 @@ class PlayerActivity : ComponentActivity() {
             val scope = rememberCoroutineScope()
             val castState by appContainer.castManager.state.collectAsState()
             var showCastSheet by remember { mutableStateOf(false) }
+            var audioBoostGain by remember { mutableFloatStateOf(volumeBoostProcessor.getGain()) }
 
             var displayTitle by remember { mutableStateOf(initialTitle) }
             var displaySubtitle by remember { mutableStateOf(initialSubtitleText) }
@@ -403,10 +420,21 @@ class PlayerActivity : ComponentActivity() {
                 resolvingStatus = resolvingStatus,
                 externalError = customError,
                 isCastConnected = castState.connectedDevice != null,
+                audioBoostGain = audioBoostGain,
                 ftpAudioTracks = ftpAudioTracks,
                 ftpSubtitleTracks = ftpSubtitles,
                 selectedExternalAudioUrl = selectedExternalAudioUrl,
                 nextEpisode = nextEpisode,
+                onCycleAudioBoost = {
+                    val nextGain = when {
+                        audioBoostGain >= 2.9f -> 1.0f
+                        audioBoostGain < 1.5f -> 2.0f
+                        else -> 3.0f
+                    }
+                    volumeBoostProcessor.setGain(nextGain)
+                    audioBoostGain = nextGain
+                    nextGain
+                },
                 onTryFallbackStream = {
                     val alt = fallbackStreamUrl
                     if (!usedFallbackForCurrent && !alt.isNullOrBlank() && alt != resolvedPlayableUrl) {
@@ -516,7 +544,7 @@ class PlayerActivity : ComponentActivity() {
     private fun saveProgress(player: ExoPlayer) {
         if (mediaId.isBlank()) return
         val pos = player.currentPosition.coerceAtLeast(0L)
-        val dur = player.duration.coerceAtLeast(0L)
+        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         if (pos <= 0L) return
         val repo = (application as BdixStreamApplication).container.repository
         lifecycleScope.launch {
@@ -525,30 +553,46 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun enterImmersiveMode() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            hide(WindowInsetsCompat.Type.systemBars())
-            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        runCatching {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val lp = window.attributes
+                lp.layoutInDisplayCutoutMode =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                window.attributes = lp
+            }
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                hide(WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
         }
     }
 
     private fun enterPipIfSupported() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
-                .build()
-            runCatching { enterPictureInPictureMode(params) }
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            }
         }
     }
 
     private fun beginGestureAdjust() {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        gestureVolumeFraction = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+        runCatching {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            gestureVolumeFraction = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
 
-        val curBright = window.attributes.screenBrightness
-        gestureBrightnessFraction = if (curBright < 0f) 0.5f else curBright.coerceIn(0.05f, 1f)
+            val curBright = window.attributes.screenBrightness
+            gestureBrightnessFraction = if (curBright < 0f) 0.5f else curBright.coerceIn(0.05f, 1f)
+        }
     }
 
     private fun endGestureAdjust() {
@@ -559,28 +603,32 @@ class PlayerActivity : ComponentActivity() {
     private fun adjustBrightness(delta: Float): Float {
         if (gestureBrightnessFraction < 0f) beginGestureAdjust()
         gestureBrightnessFraction = (gestureBrightnessFraction + delta).coerceIn(0.05f, 1.0f)
-        val lp = window.attributes
-        lp.screenBrightness = gestureBrightnessFraction
-        window.attributes = lp
+        runCatching {
+            val lp = window.attributes
+            lp.screenBrightness = gestureBrightnessFraction
+            window.attributes = lp
+        }
         return gestureBrightnessFraction
     }
 
     private fun adjustVolume(delta: Float): Float {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        if (gestureVolumeFraction < 0f) {
-            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            gestureVolumeFraction = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
-        }
-        gestureVolumeFraction = (gestureVolumeFraction + delta).coerceIn(0f, 1f)
-        val targetStep = (gestureVolumeFraction * maxVol).roundToInt().coerceIn(0, maxVol)
-        if (targetStep > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
-            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
-        }
-        if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != targetStep) {
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
-        }
-        return gestureVolumeFraction
+        return runCatching {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            if (gestureVolumeFraction < 0f) {
+                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                gestureVolumeFraction = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+            }
+            gestureVolumeFraction = (gestureVolumeFraction + delta).coerceIn(0f, 1f)
+            val targetStep = (gestureVolumeFraction * maxVol).roundToInt().coerceIn(0, maxVol)
+            if (targetStep > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioManager.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            }
+            if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != targetStep) {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+            }
+            gestureVolumeFraction
+        }.getOrDefault(gestureVolumeFraction.coerceIn(0f, 1f))
     }
 
     companion object {
@@ -629,10 +677,12 @@ private fun BdixCinemaPlayerScreen(
     resolvingStatus: String?,
     externalError: String?,
     isCastConnected: Boolean,
+    audioBoostGain: Float,
     ftpAudioTracks: List<ExternalTrack>,
     ftpSubtitleTracks: List<ExternalTrack>,
     selectedExternalAudioUrl: String?,
     nextEpisode: EpisodeEntity?,
+    onCycleAudioBoost: () -> Float,
     onTryFallbackStream: () -> Boolean,
     onSelectExternalAudio: (ExternalTrack?) -> Unit,
     onBack: () -> Unit,
@@ -667,6 +717,17 @@ private fun BdixCinemaPlayerScreen(
     val displayError = externalError ?: playerError
     val latestTryFallback by androidx.compose.runtime.rememberUpdatedState(onTryFallbackStream)
 
+    fun seekByDelta(deltaMs: Long) {
+        val rawDur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+        val target = PlayerSeekHelper.computeTargetPositionMs(
+            currentPositionMs = player.currentPosition,
+            durationMs = rawDur,
+            deltaMs = deltaMs
+        )
+        player.seekTo(target)
+        currentPosMs = target
+    }
+
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
@@ -675,7 +736,26 @@ private fun BdixCinemaPlayerScreen(
                 isBuffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
                     playerError = null
-                    durationMs = player.duration.coerceAtLeast(0L)
+                    val d = player.duration
+                    if (d != C.TIME_UNSET && d > 0L) durationMs = d
+                    currentPosMs = player.currentPosition.coerceAtLeast(0L)
+                }
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                val d = player.duration
+                if (d != C.TIME_UNSET && d > 0L) {
+                    durationMs = d
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (!isScrubbing) {
+                    currentPosMs = newPosition.positionMs.coerceAtLeast(0L)
                 }
             }
 
@@ -709,11 +789,14 @@ private fun BdixCinemaPlayerScreen(
 
     LaunchedEffect(player) {
         while (true) {
-            if (!isScrubbing && isPlaying) {
+            if (!isScrubbing) {
                 currentPosMs = player.currentPosition.coerceAtLeast(0L)
-                durationMs = player.duration.coerceAtLeast(0L)
+                val d = player.duration
+                if (d != C.TIME_UNSET && d > 0L) {
+                    durationMs = d
+                }
             }
-            delay(500L)
+            delay(400L)
         }
     }
 
@@ -753,12 +836,11 @@ private fun BdixCinemaPlayerScreen(
                         onTap = { controlsVisible = !controlsVisible },
                         onDoubleTap = { offset ->
                             if (offset.x < size.width / 2f) {
-                                player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                                seekByDelta(-10_000L)
                                 hudIsBrightness = false
                                 hudMessage = "-10s"
                             } else {
-                                val target = (player.currentPosition + 10_000L).coerceAtMost(player.duration.coerceAtLeast(0L))
-                                player.seekTo(target)
+                                seekByDelta(+10_000L)
                                 hudIsBrightness = false
                                 hudMessage = "+10s"
                             }
@@ -809,7 +891,7 @@ private fun BdixCinemaPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
-                    if (hudMessage!!.startsWith("Brightness") || hudMessage!!.startsWith("Volume")) {
+                    if (hudMessage!!.startsWith("Brightness") || hudMessage!!.startsWith("Volume") || hudMessage!!.startsWith("Audio")) {
                         Icon(
                             imageVector = if (hudIsBrightness) Icons.Default.Brightness6 else Icons.AutoMirrored.Filled.VolumeUp,
                             contentDescription = null,
@@ -869,7 +951,7 @@ private fun BdixCinemaPlayerScreen(
                         )
                     )
             ) {
-                // Top Control Bar: Back, Title, Speed, Audio Picker, Subtitle Picker, Aspect, PiP, Cast (top-right)
+                // Top Control Bar: Back, Title, 3x Boost, Speed, Audio Picker, Subtitle Picker, Aspect, PiP, Cast
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -898,6 +980,33 @@ private fun BdixCinemaPlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+
+                    // 3x Audio Boost Control (defaults to 3x = 300% louder)
+                    val boostLabel = "${audioBoostGain.roundToInt()}x"
+                    val isBoosted = audioBoostGain > 1.05f
+                    TextButton(onClick = {
+                        val next = onCycleAudioBoost()
+                        hudIsBrightness = false
+                        hudMessage = if (next > 1.05f) {
+                            "Audio Boost ${next.roundToInt()}x (${(next * 100).roundToInt()}%)"
+                        } else {
+                            "Audio Normal (1x)"
+                        }
+                    }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "Audio Boost",
+                            tint = if (isBoosted) BdixColors.ImdbGold else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = boostLabel,
+                            color = if (isBoosted) BdixColors.ImdbGold else Color.White,
+                            fontWeight = if (isBoosted) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 12.sp
+                        )
                     }
 
                     TextButton(onClick = {
@@ -964,7 +1073,7 @@ private fun BdixCinemaPlayerScreen(
                         modifier = Modifier.align(Alignment.Center)
                     ) {
                         IconButton(
-                            onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                            onClick = { seekByDelta(-10_000L) },
                             modifier = Modifier.size(50.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape)
                         ) {
                             Icon(Icons.Default.Replay10, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(28.dp))
@@ -983,10 +1092,7 @@ private fun BdixCinemaPlayerScreen(
                         }
 
                         IconButton(
-                            onClick = {
-                                val target = (player.currentPosition + 10_000L).coerceAtMost(player.duration.coerceAtLeast(0L))
-                                player.seekTo(target)
-                            },
+                            onClick = { seekByDelta(+10_000L) },
                             modifier = Modifier.size(50.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape)
                         ) {
                             Icon(Icons.Default.Forward10, contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(28.dp))
@@ -1001,19 +1107,29 @@ private fun BdixCinemaPlayerScreen(
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = 20.dp, vertical = 14.dp)
                 ) {
+                    val hasKnownDuration = durationMs > 0L
                     val safeDuration = durationMs.coerceAtLeast(1L)
-                    val sliderVal = if (isScrubbing) scrubPosition else (currentPosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                    val sliderVal = when {
+                        isScrubbing -> scrubPosition
+                        hasKnownDuration -> (currentPosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                        else -> 0f
+                    }
 
                     Slider(
                         value = sliderVal,
+                        enabled = hasKnownDuration,
                         onValueChange = { frac ->
-                            isScrubbing = true
-                            scrubPosition = frac
+                            if (hasKnownDuration) {
+                                isScrubbing = true
+                                scrubPosition = frac
+                            }
                         },
                         onValueChangeFinished = {
-                            val targetMs = (scrubPosition * safeDuration).toLong()
-                            player.seekTo(targetMs)
-                            currentPosMs = targetMs
+                            if (hasKnownDuration) {
+                                val targetMs = (scrubPosition * safeDuration).toLong().coerceIn(0L, durationMs)
+                                player.seekTo(targetMs)
+                                currentPosMs = targetMs
+                            }
                             isScrubbing = false
                         },
                         colors = SliderDefaults.colors(
@@ -1029,9 +1145,14 @@ private fun BdixCinemaPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val shownPos = if (isScrubbing) (scrubPosition * safeDuration).toLong() else currentPosMs
+                        val shownPos = if (isScrubbing && hasKnownDuration) {
+                            (scrubPosition * safeDuration).toLong()
+                        } else {
+                            currentPosMs
+                        }
+                        val durLabel = if (hasKnownDuration) formatDuration(durationMs) else "--:--"
                         Text(
-                            text = "${formatDuration(shownPos)} / ${formatDuration(durationMs)}",
+                            text = "${formatDuration(shownPos)} / $durLabel",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium
@@ -1317,5 +1438,24 @@ private fun formatDuration(ms: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
     } else {
         String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+}
+
+/**
+ * Pure seeking math helper ensuring +10s / -10s never clamps to 00:00 when ExoPlayer reports
+ * `duration == C.TIME_UNSET` or `0L` (fixing forward-seek issues on MKV/MP4/TS streams).
+ */
+internal object PlayerSeekHelper {
+    fun computeTargetPositionMs(
+        currentPositionMs: Long,
+        durationMs: Long,
+        deltaMs: Long
+    ): Long {
+        val rawTarget = (currentPositionMs.coerceAtLeast(0L) + deltaMs).coerceAtLeast(0L)
+        return if (durationMs > 0L && durationMs != C.TIME_UNSET) {
+            rawTarget.coerceAtMost(durationMs)
+        } else {
+            rawTarget
+        }
     }
 }

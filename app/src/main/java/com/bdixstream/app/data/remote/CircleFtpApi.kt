@@ -293,12 +293,13 @@ object CircleFtpApi {
         apiBase.trimEnd('/').removeSuffix("/api") + "/uploads/"
 
     fun resolveMediaLink(apiBase: String, rawLink: String): String {
-        val trimmed = rawLink.trim()
+        val cleaned = rawLink.trim().replace('\\', '/')
         val resolved = when {
-            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
-            trimmed.startsWith("//") -> "http:$trimmed"
-            trimmed.startsWith("/") -> "${BdixNetworkFactory.originOf(apiBase).orEmpty()}$trimmed"
-            else -> "${apiBase.trimEnd('/').removeSuffix("/api")}/$trimmed"
+            cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true) -> cleaned
+            cleaned.startsWith("//") -> "http:$cleaned"
+            cleaned.startsWith("/") -> "${BdixNetworkFactory.originOf(apiBase).orEmpty()}$cleaned"
+            cleaned.matches(Regex("""(?i)^(?:[a-z0-9-]+\.circleftp\.net|15\.1\.\d+\.\d+)(?::\d+)?/.*""")) -> "http://$cleaned"
+            else -> "${apiBase.trimEnd('/').removeSuffix("/api")}/$cleaned"
         }
         return BdixNetworkFactory.normalizeMediaUrl(resolved)
     }
@@ -693,18 +694,24 @@ object CircleFtpApi {
         defaultQuality: String?
     ): List<EpisodeEntity> {
         val episodes = mutableListOf<EpisodeEntity>()
+        val usedSeasonNumbers = mutableSetOf<Int>()
         contentArray.forEachIndexed { sIdx, sEl ->
             val sObj = sEl.asObj() ?: return@forEachIndexed
-            val epArr = sObj["episodes"].asArr()
+            val epArr = sObj["episodes"].asArr() ?: sObj["files"].asArr() ?: sObj["links"].asArr()
             if (epArr != null) {
                 val seasonName = sObj.str("seasonName", "name", "title").orEmpty()
-                val seasonNum = SEASON_NUM_REGEX.find(seasonName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: ANY_INT_REGEX.find(seasonName)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..99 }
+                // Remove 4-digit years (e.g. "1959") and codec/quality tokens (e.g. "10bit", "5.1") before parsing season number
+                val seasonCleaned = YEAR_REGEX.replace(seasonName, " ")
+                    .replace(Regex("""(?i)\b(?:720p|1080p|2160p|480p|4k|x264|x265|h264|h265|10bit|8bit|5\.1|7\.1)\b"""), " ")
+                val parsedSeason = SEASON_NUM_REGEX.find(seasonCleaned)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?: ANY_INT_REGEX.find(seasonCleaned)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..99 }
                     ?: (sIdx + 1)
+                val seasonNum = if (parsedSeason in usedSeasonNumbers && parsedSeason <= 0) (sIdx + 1) else parsedSeason
+                usedSeasonNumbers += seasonNum
 
                 epArr.forEachIndexed { eIdx, eEl ->
                     val epObj = eEl.asObj() ?: return@forEachIndexed
-                    val rawLink = epObj.str("link", "url", "src") ?: return@forEachIndexed
+                    val rawLink = epObj.str("link", "url", "src", "file", "video") ?: return@forEachIndexed
                     if (!isValidVideoLink(rawLink)) return@forEachIndexed
                     val normalizedLink = resolveMediaLink(apiBase, rawLink)
                     val epTitleRaw = epObj.str("title", "name") ?: "Episode ${eIdx + 1}"
@@ -727,7 +734,7 @@ object CircleFtpApi {
                 }
             } else {
                 // Flat episode list fallback
-                val rawLink = sObj.str("link", "url", "src") ?: return@forEachIndexed
+                val rawLink = sObj.str("link", "url", "src", "file", "video") ?: return@forEachIndexed
                 if (!isValidVideoLink(rawLink)) return@forEachIndexed
                 val normalizedLink = resolveMediaLink(apiBase, rawLink)
                 val epTitleRaw = sObj.str("title", "name") ?: "Episode ${sIdx + 1}"
@@ -869,9 +876,14 @@ object CircleFtpApi {
     }
 
     private fun isValidVideoLink(link: String): Boolean {
-        val t = link.trim()
+        val t = link.trim().replace('\\', '/')
         if (t.length < 5) return false
         if (t.equals("null", ignoreCase = true) || t.equals("undefined", ignoreCase = true)) return false
-        return t.startsWith("http://", true) || t.startsWith("https://", true) || t.startsWith("/")
+        return t.startsWith("http://", true) ||
+            t.startsWith("https://", true) ||
+            t.startsWith("//") ||
+            t.startsWith("/") ||
+            t.contains("circleftp.net/", ignoreCase = true) ||
+            t.startsWith("15.1.")
     }
 }

@@ -110,4 +110,14 @@ class CircleFtpDirectLinksTest {
         assertEquals(0, streamClient.readTimeoutMillis)
         assertEquals(0, streamClient.callTimeoutMillis)
     }
+
+    @Test
+    fun moreDrawerGroupsCoverAllNonGamesNonSoftwareSources() {
+        val grouped = CircleFtpDirectLinks.DIRECT_LINK_GROUPS.flatMap { it.sources }
+        assertEquals(CircleFtpDirectLinks.SOURCES.size, grouped.size)
+        assertEquals(CircleFtpDirectLinks.SOURCES.map { it.id }.toSet(), grouped.map { it.id }.toSet())
+        assertTrue(CircleFtpDirectLinks.DIRECT_LINK_GROUPS.any { it.title == "Movies" && it.sources.size == 12 })
+        assertTrue(CircleFtpDirectLinks.DIRECT_LINK_GROUPS.any { it.title == "TV Series" && it.sources.size == 11 })
+        assertNotNull(CircleFtpDirectLinks.findSourceById("dl_series_ftp12"))
+    }
 }

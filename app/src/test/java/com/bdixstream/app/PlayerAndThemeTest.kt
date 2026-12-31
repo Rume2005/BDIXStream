@@ -1,15 +1,21 @@
 package com.bdixstream.app
 
 import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.DynamicColorSchemeOption
 import com.bdixstream.app.data.model.ThemeMode
 import com.bdixstream.app.player.BdixRenderersFactory
+import com.bdixstream.app.player.PlayerSeekHelper
+import com.bdixstream.app.player.VolumeBoostAudioProcessor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.roundToInt
 
 class PlayerAndThemeTest {
@@ -38,6 +44,69 @@ class PlayerAndThemeTest {
             assertTrue("Gain sum must stay <= 1.01f to avoid clipping (was $leftSum)", leftSum <= 1.01f)
             assertTrue("Gain sum must stay >= 0.5f so audio is audible (was $leftSum)", leftSum >= 0.5f)
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun volumeBoostAudioProcessorApplies3xGainWithSoftLimiterAndNoOverflow() {
+        // Quiet dialogue at 0.20 full-scale gets exact 3.0x linear gain -> 0.60
+        val quietBoosted = VolumeBoostAudioProcessor.applyGainWithSoftLimiter(0.20f, 3.0f)
+        assertEquals(0.60f, quietBoosted, 0.001f)
+
+        // Full-scale transient (+1.0 * 3.0 = 3.0) stays smoothly compressed below 1.0
+        val loudBoosted = VolumeBoostAudioProcessor.applyGainWithSoftLimiter(1.0f, 3.0f)
+        assertTrue("Loud peak must stay louder than knee (> 0.90f), was $loudBoosted", loudBoosted > 0.90f)
+        assertTrue("Loud peak must never clip past 1.0f, was $loudBoosted", loudBoosted < 1.0f)
+
+        // Negative sample symmetry
+        val negBoosted = VolumeBoostAudioProcessor.applyGainWithSoftLimiter(-1.0f, 3.0f)
+        assertEquals(-loudBoosted, negBoosted, 0.0001f)
+
+        // End-to-end 16-bit PCM ByteBuffer verification
+        val processor = VolumeBoostAudioProcessor(initialGain = 3.0f)
+        val format = AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT)
+        assertEquals(format, processor.configure(format))
+        processor.flush()
+        assertTrue(processor.isActive)
+
+        val input = ByteBuffer.allocateDirect(6).order(ByteOrder.nativeOrder()).apply {
+            putShort(4000)   // Quiet dialogue -> ~12000 (3x)
+            putShort(-4000)  // Quiet negative -> ~-12000 (3x)
+            putShort(30000)  // Peak -> soft-limited near Short.MAX_VALUE without wraparound
+            flip()
+        }
+        processor.queueInput(input)
+        val out = processor.output
+        assertEquals(6, out.remaining())
+        val s0 = out.short.toInt()
+        val s1 = out.short.toInt()
+        val s2 = out.short.toInt()
+        assertTrue("Quiet sample should be ~3x louder (was $s0)", s0 in 11800..12200)
+        assertTrue("Negative quiet sample should be ~3x louder (was $s1)", s1 in -12200..-11800)
+        assertTrue("Loud peak must stay positive and soft-limited (was $s2)", s2 in 29500..Short.MAX_VALUE.toInt())
+    }
+
+    @Test
+    fun forwardSeekWorksWhenDurationIsUnsetOrZeroAndClampsWhenKnown() {
+        // When duration == C.TIME_UNSET (e.g. Odyssey 2026 stream before duration header), +10s MUST advance, never reset to 0!
+        assertEquals(
+            70_000L,
+            PlayerSeekHelper.computeTargetPositionMs(currentPositionMs = 60_000L, durationMs = C.TIME_UNSET, deltaMs = 10_000L)
+        )
+        assertEquals(
+            10_000L,
+            PlayerSeekHelper.computeTargetPositionMs(currentPositionMs = 0L, durationMs = 0L, deltaMs = 10_000L)
+        )
+        // Rewind clamps cleanly at 0ms
+        assertEquals(
+            0L,
+            PlayerSeekHelper.computeTargetPositionMs(currentPositionMs = 4_000L, durationMs = C.TIME_UNSET, deltaMs = -10_000L)
+        )
+        // When duration is known, forward seek clamps at duration
+        assertEquals(
+            120_000L,
+            PlayerSeekHelper.computeTargetPositionMs(currentPositionMs = 115_000L, durationMs = 120_000L, deltaMs = 10_000L)
+        )
     }
 
     @Test

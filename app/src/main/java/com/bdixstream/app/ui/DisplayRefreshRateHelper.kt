@@ -23,8 +23,8 @@ object DisplayRefreshRateHelper {
     fun unlockUpTo144Hz(activity: Activity): RefreshRateInfo =
         applyRefreshRate(activity, preferredHz = 0)
 
-    fun applyRefreshRate(activity: Activity, preferredHz: Int): RefreshRateInfo {
-        val display = getCurrentDisplay(activity) ?: return RefreshRateInfo(60, 60, listOf(60))
+    fun applyRefreshRate(activity: Activity, preferredHz: Int): RefreshRateInfo = runCatching {
+        val display = getCurrentDisplay(activity) ?: return@runCatching RefreshRateInfo(60, 60, listOf(60))
         val currentMode = display.mode
         val supportedModes = display.supportedModes
 
@@ -42,8 +42,10 @@ object DisplayRefreshRateHelper {
             eligibleModes.minByOrNull { abs(it.refreshRate - preferredHz.toFloat()) } ?: currentMode
         }
 
-        val params = activity.window.attributes
-        if (params.preferredDisplayModeId != chosenMode.modeId || params.preferredRefreshRate != chosenMode.refreshRate) {
+        val params = activity.window?.attributes
+        if (params != null &&
+            (params.preferredDisplayModeId != chosenMode.modeId || params.preferredRefreshRate != chosenMode.refreshRate)
+        ) {
             params.preferredDisplayModeId = chosenMode.modeId
             params.preferredRefreshRate = chosenMode.refreshRate
             activity.window.attributes = params
@@ -56,19 +58,19 @@ object DisplayRefreshRateHelper {
             .ifEmpty { listOf(60) }
 
         val maxHz = distinctRates.maxOrNull()?.coerceAtMost(144) ?: 60
-        return RefreshRateInfo(
+        RefreshRateInfo(
             activeHz = chosenMode.refreshRate.roundToInt(),
             maxSupportedHz = maxHz,
             supportedHzOptions = distinctRates
         )
-    }
+    }.getOrDefault(RefreshRateInfo(60, 60, listOf(60)))
 
     private fun getCurrentDisplay(activity: Activity): Display? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { activity.display }.getOrNull()
         } else {
             @Suppress("DEPRECATION")
-            activity.windowManager.defaultDisplay
+            runCatching { activity.windowManager.defaultDisplay }.getOrNull()
         }
     }
 }

@@ -271,4 +271,64 @@ class CircleFtpParserTest {
         // Verify cleanRawTitle handles brackets, braces, and parentheses cleanly (Android ICU safe)
         assertEquals("Interstellar", MediaMetadataParser.cleanRawTitle("Interstellar (2014) [1080p] {x265 HEVC}"))
     }
+
+    @Test
+    fun parsesMultiSeasonSeriesWithYearsAndProtocolLessLinks() {
+        val summary = CircleFtpApi.parseSummaryPost(
+            circleServer,
+            apiBase,
+            uploadsBase,
+            CircleFtpApi.parsePostsPage("""{"posts":[{"id":777,"title":"The Twilight Zone (1959)","type":"series"}]}""").posts[0]
+        )!!
+        val raw = """
+            {
+              "id": 777,
+              "type": "series",
+              "title": "The Twilight Zone (1959)",
+              "content": [
+                {
+                  "seasonName": "The Twilight Zone (1959) Season 1 1080p 10bit",
+                  "episodes": [
+                    { "title": "S01E01 Where Is Everybody", "link": "ftp4.circleftp.net\\FILE\\Series\\TwilightZone\\S01\\E01.mkv" }
+                  ]
+                },
+                {
+                  "seasonName": "The Twilight Zone (1959) Season 2",
+                  "episodes": [
+                    { "title": "S02E01 King Nine Will Not Return", "link": "http://ftp4.circleftp.net/FILE/Series/TwilightZone/S02/E01.mkv" }
+                  ]
+                },
+                {
+                  "seasonName": "The Twilight Zone (1959) Season 3",
+                  "episodes": [
+                    { "title": "S03E01 Two", "link": "http://ftp6.circleftp.net/FILE/Series/TwilightZone/S03/E01.mkv" }
+                  ]
+                },
+                {
+                  "seasonName": "The Twilight Zone (1959) Season 4",
+                  "episodes": [
+                    { "title": "S04E01 In His Image", "link": "http://ftp7.circleftp.net/FILE/Series/TwilightZone/S04/E01.mkv" }
+                  ]
+                },
+                {
+                  "seasonName": "The Twilight Zone (1959) Season 5",
+                  "episodes": [
+                    { "title": "S05E01 In Praise of Pip", "link": "http://ftp12.circleftp.net/FILE/Series/TwilightZone/S05/E01.mkv" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val obj = with(CircleFtpApi) { CircleFtpApi.json.parseToJsonElement(raw).asObj()!! }
+        val detail = CircleFtpApi.parsePostDetail(circleServer, apiBase, uploadsBase, summary, obj)
+        assertNotNull(detail)
+        detail!!
+        assertEquals(5, detail.updatedItem.seasonCount)
+        assertEquals(listOf(1, 2, 3, 4, 5), detail.episodes.map { it.seasonNumber })
+        assertEquals(
+            "http://ftp4.circleftp.net/FILE/Series/TwilightZone/S01/E01.mkv",
+            detail.episodes.first().streamUrl
+        )
+    }
 }

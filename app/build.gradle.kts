@@ -14,8 +14,8 @@ android {
         applicationId = "com.bdixstream.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.6.0"
+        versionCode = 8
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -23,7 +23,18 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -48,6 +59,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Uncompressed 16 KB page-aligned native libraries required for Android 15/16/17
+            useLegacyPackaging = false
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -73,8 +88,8 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
-    // Media3 ExoPlayer + FFmpeg software audio/video decoder (EAC3 5.1, AC3, DTS, TrueHD)
-    implementation(files("libs/nextlib-media3ext-0.8.2.aar"))
+    // Media3 ExoPlayer + 16 KB page-aligned FFmpeg audio decoder (EAC3 5.1, AC3, DTS, TrueHD)
+    implementation(files("libs/media3-ffmpeg-decoder-1.5.0+1.aar"))
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.exoplayer.dash)

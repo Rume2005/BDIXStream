@@ -61,6 +61,15 @@ data class CircleFtpBatchResult(
     val totalReported: Int
 )
 
+data class DirectLinkListingResult(
+    val resolvedUrl: String,
+    val folders: List<DirectoryEntry> = emptyList(),
+    val videos: List<DirectoryEntry> = emptyList(),
+    val subtitles: List<ExternalTrack> = emptyList(),
+    val audioTracks: List<ExternalTrack> = emptyList(),
+    val errorMessage: String? = null
+)
+
 /**
  * Real-time BDIX FTP & Media Crawler + Complete CircleFTP API Client + Multi-Audio/Subtitle FTP Scanner:
  * - CircleFTP (`http://new.circleftp.net/` -> `:5000/api` with `15.1.1.50:5000` direct IP failover):
@@ -82,17 +91,14 @@ class BdixMediaCrawler(
         isLenient = true
     }
 
-    @Volatile
-    private var cachedDirectLinkItems: List<MediaItemEntity> = emptyList()
-
     suspend fun crawlServer(
         server: BdixServerEntity,
         maxDepth: Int = 4,
-        maxItems: Int = 50_000,
+        maxItems: Int = 1_200,
         onProgress: (CrawlProgress) -> Unit = {}
     ): CrawlResult = withContext(Dispatchers.IO) {
         when (server.protocol) {
-            ServerProtocol.CIRCLEFTP_API -> crawlCircleFtpComplete(server, maxItems.coerceAtLeast(50_000), onProgress)
+            ServerProtocol.CIRCLEFTP_API -> crawlCircleFtpApi(server, maxItems.coerceAtLeast(1_200), onProgress)
             ServerProtocol.EMBY_JELLYFIN -> crawlEmbyJellyfin(server, maxItems, onProgress)
             ServerProtocol.FTP_NATIVE -> crawlNativeFtp(server, maxDepth, maxItems, onProgress)
             else -> crawlHttpIndex(server, maxDepth.coerceAtLeast(4), maxItems, onProgress)
@@ -572,9 +578,96 @@ class BdixMediaCrawler(
     }
 
     /**
+     * Live on-demand Direct Link folder browser backing the top-left 3-line "More" menu:
+     * Fetches ONLY the single requested folder on `*.circleftp.net` (with automatic `15.1.x.x`
+     * direct IP failover & optional alternate path), excludes Games/Software folders, and returns
+     * sorted folders + playable video files + subtitles/audio in that folder with ZERO DB bloat!
+     */
+    suspend fun browseDirectLinkDirectory(
+        url: String,
+        fallbackUrl: String? = null
+    ): DirectLinkListingResult = withContext(Dispatchers.IO) {
+        val client = baseClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+
+        val candidates = buildList {
+            val primary = BdixNetworkFactory.normalizeMediaUrl(if (url.endsWith("/")) url else "$url/")
+            add(primary)
+            CircleFtpApi.toDirectIpUrl(primary)?.let { add(BdixNetworkFactory.normalizeMediaUrl(it)) }
+            if (!fallbackUrl.isNullOrBlank()) {
+                val fb = BdixNetworkFactory.normalizeMediaUrl(if (fallbackUrl.endsWith("/")) fallbackUrl else "$fallbackUrl/")
+                add(fb)
+                CircleFtpApi.toDirectIpUrl(fb)?.let { add(BdixNetworkFactory.normalizeMediaUrl(it)) }
+            }
+        }.distinct()
+
+        var lastError: String? = null
+        for (candidate in candidates) {
+            try {
+                val req = Request.Builder().url(candidate).get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastError = "Server responded HTTP ${resp.code}"
+                        return@use
+                    }
+                    val finalUrl = BdixNetworkFactory.normalizeMediaUrl(resp.request.url.toString())
+                    val html = BdixServerScanner.readCappedString(resp.body, 8 * 1024 * 1024)
+                    if (html.isBlank()) {
+                        lastError = "Empty directory response"
+                        return@use
+                    }
+                    var entries = HttpDirectoryParser.parseHtmlListing(html, finalUrl)
+                    if (entries.isEmpty() && HttpDirectoryParser.isH5aiHtml(html)) {
+                        val pathOnly = runCatching { URI(finalUrl).rawPath }.getOrNull()?.ifBlank { "/" } ?: "/"
+                        val h5aiRoot = computeH5aiApiRoot(finalUrl)
+                        val payload = """{"action":"get","items":{"href":"$pathOnly","what":1}}"""
+                            .toRequestBody("application/json; charset=utf-8".toMediaType())
+                        val postReq = Request.Builder().url(h5aiRoot).post(payload).build()
+                        client.newCall(postReq).execute().use { pResp ->
+                            if (pResp.isSuccessful) {
+                                entries = HttpDirectoryParser.parseH5aiJson(
+                                    BdixServerScanner.readCappedString(pResp.body, 8 * 1024 * 1024),
+                                    finalUrl
+                                )
+                            }
+                        }
+                    }
+
+                    val filtered = entries.filterNot {
+                        it.isDirectory && CircleFtpDirectLinks.isExcludedGamesOrSoftware(it.name)
+                    }
+                    val folders = filtered.filter { it.isDirectory }
+                        .sortedBy { it.name.lowercase() }
+                    val videos = filtered.filter { it.isVideo }
+                        .sortedBy { it.name.lowercase() }
+                    val subs = filtered.filter { it.isSubtitle }
+                        .map { HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url) }
+                    val audios = filtered.filter { it.isAudio }
+                        .map { HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url) }
+
+                    return@withContext DirectLinkListingResult(
+                        resolvedUrl = finalUrl,
+                        folders = folders,
+                        videos = videos,
+                        subtitles = subs,
+                        audioTracks = audios
+                    )
+                }
+            } catch (err: Exception) {
+                lastError = err.message?.take(120) ?: "Unable to connect to CircleFTP Direct Link"
+            }
+        }
+        DirectLinkListingResult(
+            resolvedUrl = url,
+            errorMessage = lastError ?: "Unable to reach Direct Link server. Ensure you are on BDIX Wi-Fi."
+        )
+    }
+
+    /**
      * Fetches and parses an HTML or h5ai Direct Link directory from `*.circleftp.net`,
-     * transparently falling back to its verified `15.1.x.x` BDIX direct IP and optional fallback path.
-     * Uses an 8 MB read cap so large year/archive folders (2,000+ titles) are never truncated.
+     * transparently falling back to its verified `15.1.x.x` BDIX direct IP.
      */
     private fun fetchDirectLinkEntries(
         client: OkHttpClient,
@@ -600,224 +693,16 @@ class BdixMediaCrawler(
                     val finalUrl = BdixNetworkFactory.normalizeMediaUrl(resp.request.url.toString())
                     val html = BdixServerScanner.readCappedString(resp.body, 8 * 1024 * 1024)
                     if (html.isBlank()) return@use emptyList<DirectoryEntry>()
-                    val parsed = HttpDirectoryParser.parseHtmlListing(html, finalUrl)
-                    if (parsed.isNotEmpty()) parsed
-                    else if (HttpDirectoryParser.isH5aiHtml(html)) {
-                        val pathOnly = runCatching { URI(finalUrl).rawPath }.getOrNull()?.ifBlank { "/" } ?: "/"
-                        val h5aiRoot = computeH5aiApiRoot(finalUrl)
-                        val payload = """{"action":"get","items":{"href":"$pathOnly","what":1}}"""
-                            .toRequestBody("application/json; charset=utf-8".toMediaType())
-                        val postReq = Request.Builder().url(h5aiRoot).post(payload).build()
-                        client.newCall(postReq).execute().use { pResp ->
-                            if (!pResp.isSuccessful) emptyList()
-                            else HttpDirectoryParser.parseH5aiJson(
-                                BdixServerScanner.readCappedString(pResp.body, 8 * 1024 * 1024),
-                                finalUrl
-                            )
-                        }
-                    } else emptyList()
+                    HttpDirectoryParser.parseHtmlListing(html, finalUrl)
                 }
             }.getOrDefault(emptyList())
-
             if (entries.isNotEmpty()) return entries
         }
         return emptyList()
     }
 
     /**
-     * Full CircleFTP sync: runs BOTH the CircleFTP REST API crawler (`new.circleftp.net:5000/api`)
-     * AND all 29 non-Games/non-Software Direct Link directories (`index`, `index1`, `index2`, `ftp3..ftp17`)
-     * concurrently with uncapped BDIX bandwidth!
-     */
-    private suspend fun crawlCircleFtpComplete(
-        server: BdixServerEntity,
-        maxItems: Int,
-        onProgress: (CrawlProgress) -> Unit
-    ): CrawlResult = coroutineScope {
-        val apiJob = async {
-            runCatching { crawlCircleFtpApi(server, maxItems, onProgress) }
-                .getOrDefault(CrawlResult(emptyList(), emptyList(), 0, 0))
-        }
-        val directJob = async {
-            runCatching { crawlCircleFtpDirectLinks(server, onProgress) }
-                .getOrDefault(emptyList())
-        }
-
-        val apiResult = apiJob.await()
-        val directItems = directJob.await()
-
-        // Put API items first (they carry CircleFTP thumbnails & descriptions), followed by all Direct Link items
-        val combined = (apiResult.items + directItems).distinctBy { it.id }
-        val movieCount = combined.count { it.mediaType == MediaType.MOVIE }
-        val seriesCount = combined.count { it.mediaType == MediaType.TV_SERIES || it.mediaType == MediaType.TV_SHOW }
-
-        onProgress(
-            CrawlProgress(
-                server.id,
-                server.name,
-                "Loaded $movieCount Movies & $seriesCount TV Series (API + Direct Links)",
-                CircleFtpDirectLinks.SOURCES.size,
-                combined.size,
-                isFinished = true
-            )
-        )
-
-        CrawlResult(
-            items = combined,
-            episodes = apiResult.episodes,
-            movieCount = movieCount,
-            seriesCount = seriesCount
-        )
-    }
-
-    /**
-     * High-speed parallel indexer for ALL 29 non-Games/non-Software directories in CircleFTP's
-     * 3-line menu -> "Direct Link" (`index`, `index1`, `index2`, `ftp3..ftp17`).
-     * Steps into Year/Alphabet/Language container directories in parallel (16 concurrent sockets)
-     * and indexes every individual Movie, TV Series, Anime, Indian TV Show, Award Show, WWE,
-     * Documentary, and Tutorial folder/file with zero bandwidth throttling.
-     */
-    suspend fun crawlCircleFtpDirectLinks(
-        server: BdixServerEntity,
-        onProgress: (CrawlProgress) -> Unit = {}
-    ): List<MediaItemEntity> = withContext(Dispatchers.IO) {
-        val client = baseClient.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
-
-        val sem = Semaphore(16)
-        val visitedUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-        val discovered = java.util.Collections.synchronizedList(mutableListOf<MediaItemEntity>())
-        var scannedDirs = 0
-        val lock = Any()
-
-        suspend fun scanDirectory(
-            source: DirectLinkSource,
-            dirUrl: String,
-            fallbackUrl: String?,
-            depth: Int,
-            inheritedYear: Int?,
-            pathContext: String
-        ) {
-            currentCoroutineContext().ensureActive()
-            val normUrl = BdixNetworkFactory.normalizeMediaUrl(if (dirUrl.endsWith("/")) dirUrl else "$dirUrl/")
-            if (!visitedUrls.add(normUrl)) return
-
-            val entries = sem.withPermit {
-                fetchDirectLinkEntries(client, normUrl, fallbackUrl)
-            }
-            if (entries.isEmpty()) return
-
-            val dirCountNow = synchronized(lock) { ++scannedDirs }
-            if (dirCountNow % 8 == 0) {
-                onProgress(
-                    CrawlProgress(
-                        server.id,
-                        server.name,
-                        "Direct Link: ${source.title}",
-                        dirCountNow,
-                        discovered.size
-                    )
-                )
-            }
-
-            val childContainers = mutableListOf<Triple<String, Int?, String>>()
-
-            for (entry in entries) {
-                if (CircleFtpDirectLinks.isExcludedGamesOrSoftware(entry.name)) continue
-                if (entry.isVideo) {
-                    CircleFtpDirectLinks.buildMediaItem(server, source, entry, inheritedYear, pathContext)
-                        ?.let { discovered += it }
-                } else if (entry.isDirectory) {
-                    val containerYear = CircleFtpDirectLinks.extractSingleYearFromContainer(entry.name) ?: inheritedYear
-                    if (depth < source.maxGroupingDepth && CircleFtpDirectLinks.isGroupingFolder(entry.name, source)) {
-                        childContainers += Triple(entry.url, containerYear, "$pathContext/${entry.name}")
-                    } else {
-                        CircleFtpDirectLinks.buildMediaItem(server, source, entry, containerYear, pathContext)
-                            ?.let { discovered += it }
-                    }
-                }
-            }
-
-            if (childContainers.isNotEmpty()) {
-                coroutineScope {
-                    childContainers.map { (childUrl, childYear, childCtx) ->
-                        async {
-                            scanDirectory(source, childUrl, null, depth + 1, childYear, childCtx)
-                        }
-                    }.awaitAll()
-                }
-            }
-        }
-
-        coroutineScope {
-            CircleFtpDirectLinks.SOURCES.map { source ->
-                async {
-                    runCatching {
-                        scanDirectory(
-                            source = source,
-                            dirUrl = source.url,
-                            fallbackUrl = source.fallbackUrl,
-                            depth = 0,
-                            inheritedYear = null,
-                            pathContext = source.title
-                        )
-                    }
-                }
-            }.awaitAll()
-        }
-
-        val result = discovered.distinctBy { it.id }
-        if (result.isNotEmpty()) {
-            cachedDirectLinkItems = result
-        }
-        result
-    }
-
-    /**
-     * Searches ALL CircleFTP Direct Link sections (except Games & Software) for [query].
-     * Uses the live Direct Link cache if already populated, or indexes Direct Links on demand
-     * if Search is opened before the background sync finishes.
-     */
-    suspend fun searchCircleFtpDirectLinksLive(
-        server: BdixServerEntity,
-        query: String
-    ): List<MediaItemEntity> = withContext(Dispatchers.IO) {
-        val normQuery = CircleFtpApi.normalizeMatchKey(query)
-        val tokens = normQuery.split(" ").filter { it.length >= 2 }
-        if (normQuery.length < 2) return@withContext emptyList()
-
-        val pool = cachedDirectLinkItems.ifEmpty {
-            runCatching { crawlCircleFtpDirectLinks(server) }.getOrDefault(emptyList())
-        }
-        if (pool.isEmpty()) return@withContext emptyList()
-
-        pool.asSequence()
-            .mapNotNull { item ->
-                val titleNorm = CircleFtpApi.normalizeMatchKey(item.title)
-                val fileNorm = CircleFtpApi.normalizeMatchKey(item.originalFileName)
-                val metaNorm = "$titleNorm $fileNorm ${item.genres.lowercase()} ${item.language.lowercase()} ${item.releaseYear ?: ""}"
-                val score = when {
-                    titleNorm == normQuery || fileNorm == normQuery -> 120
-                    titleNorm.startsWith(normQuery) || fileNorm.startsWith(normQuery) -> 95
-                    titleNorm.contains(normQuery) || fileNorm.contains(normQuery) -> 75
-                    tokens.isNotEmpty() && tokens.all { it in metaNorm } -> 55
-                    else -> 0
-                }
-                if (score > 0) item to score else null
-            }
-            .sortedByDescending { it.second }
-            .take(150)
-            .map { it.first }
-            .toList()
-    }
-
-    /**
-     * On-demand Direct Link folder detail resolver:
-     * Fetches the Movie or TV Series folder on `index/index1/index2/ftp3..ftp17.circleftp.net`,
-     * recursively inspects Season folders in parallel, and extracts every direct video file,
-     * Season/Episode entry, subtitle track (`.srt`/`.vtt`/`.ass`), and external audio file!
+     * On-demand Direct Link folder detail resolver (kept for any saved folder bookmarks/history).
      */
     suspend fun resolveDirectLinkDetail(
         server: BdixServerEntity,
@@ -838,127 +723,19 @@ class BdixMediaCrawler(
             .map { HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url) }
         val rootPoster = rootEntries.firstOrNull { it.isImage }?.url
         val rootVideos = rootEntries.filter { it.isVideo && !it.name.contains("sample", ignoreCase = true) }
-        val subDirs = rootEntries.filter { it.isDirectory && !CircleFtpDirectLinks.isExcludedGamesOrSoftware(it.name) }
-            .sortedBy { it.name.lowercase() }
-
-        // Fetch child folders (e.g., Season 1, Season 2, S01 1080p, Episode packs) concurrently
-        val sem = Semaphore(12)
-        val childListings = if (subDirs.isNotEmpty()) {
-            coroutineScope {
-                subDirs.take(36).map { sub ->
-                    async {
-                        sem.withPermit {
-                            sub to fetchDirectLinkEntries(client, sub.url)
-                        }
-                    }
-                }.awaitAll()
-            }
-        } else emptyList()
-
-        data class FoundVideo(
-            val entry: DirectoryEntry,
-            val folderName: String,
-            val subs: List<ExternalTrack>,
-            val audios: List<ExternalTrack>
+        val main = rootVideos.maxByOrNull { it.sizeBytes ?: 0L } ?: return@withContext null
+        val parsed = MediaMetadataParser.parse(main.name, item.originalFileName)
+        val updated = item.copy(
+            streamUrl = main.url,
+            originalFileName = main.name,
+            subtitleUrl = rootSubs.firstOrNull()?.url ?: item.subtitleUrl,
+            subtitleTracksJson = json.encodeToString(rootSubs),
+            audioTracksJson = json.encodeToString(rootAudios),
+            posterUrl = item.posterUrl ?: rootPoster,
+            quality = item.quality ?: parsed.quality,
+            fileSizeBytes = main.sizeBytes ?: item.fileSizeBytes
         )
-
-        val allVideos = mutableListOf<FoundVideo>()
-        rootVideos.forEach { v -> allVideos += FoundVideo(v, item.originalFileName, rootSubs, rootAudios) }
-
-        val deeperSubDirs = mutableListOf<Pair<String, DirectoryEntry>>()
-        for ((subDir, entries) in childListings) {
-            val sSubs = (rootSubs + entries.filter { it.isSubtitle }.map { HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url) }).distinctBy { it.url }
-            val sAudios = (rootAudios + entries.filter { it.isAudio }.map { HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url) }).distinctBy { it.url }
-            val sVideos = entries.filter { it.isVideo && !it.name.contains("sample", ignoreCase = true) }
-            sVideos.forEach { v -> allVideos += FoundVideo(v, subDir.name, sSubs, sAudios) }
-            if (sVideos.isEmpty()) {
-                entries.filter { it.isDirectory && !CircleFtpDirectLinks.isExcludedGamesOrSoftware(it.name) }
-                    .take(12)
-                    .forEach { deeper -> deeperSubDirs += subDir.name to deeper }
-            }
-        }
-
-        // Handle 2-level nesting (e.g. Series -> Season 1 -> 1080p -> episodes)
-        if (deeperSubDirs.isNotEmpty() && allVideos.isEmpty()) {
-            val deepListings = coroutineScope {
-                deeperSubDirs.take(24).map { (parentName, deeper) ->
-                    async {
-                        sem.withPermit {
-                            Triple(parentName, deeper, fetchDirectLinkEntries(client, deeper.url))
-                        }
-                    }
-                }.awaitAll()
-            }
-            for ((parentName, deeper, entries) in deepListings) {
-                val dSubs = (rootSubs + entries.filter { it.isSubtitle }.map { HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url) }).distinctBy { it.url }
-                val dAudios = (rootAudios + entries.filter { it.isAudio }.map { HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url) }).distinctBy { it.url }
-                entries.filter { it.isVideo && !it.name.contains("sample", ignoreCase = true) }
-                    .forEach { v -> allVideos += FoundVideo(v, "$parentName ${deeper.name}", dSubs, dAudios) }
-            }
-        }
-
-        if (allVideos.isEmpty()) return@withContext null
-
-        val isSeriesLike = item.mediaType == MediaType.TV_SERIES ||
-            item.mediaType == MediaType.TV_SHOW ||
-            allVideos.size > 1 && allVideos.any { fv ->
-                val p = MediaMetadataParser.parse(fv.entry.name, fv.folderName)
-                p.seasonNumber != null || p.episodeNumber != null ||
-                    fv.folderName.contains("season", ignoreCase = true) ||
-                    fv.folderName.contains("episode", ignoreCase = true)
-            }
-
-        if (isSeriesLike) {
-            val seasonNumRegex = Regex("""(?i)(?:season|s)\s*[\._\-:]?\s*0?(\d{1,2})\b""")
-            val episodes = allVideos.mapIndexed { idx, fv ->
-                val parsed = MediaMetadataParser.parse(fv.entry.name, fv.folderName)
-                val seasonNum = parsed.seasonNumber
-                    ?: seasonNumRegex.find(fv.folderName)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    ?: 1
-                val epNum = parsed.episodeNumber ?: (idx + 1)
-                val cleanEpTitle = fv.entry.name.substringBeforeLast('.').replace('.', ' ').replace('_', ' ').trim()
-                EpisodeEntity(
-                    id = MediaMetadataParser.deterministicId(item.id, "s$seasonNum", "e$epNum", fv.entry.url),
-                    mediaItemId = item.id,
-                    serverId = server.id,
-                    seasonNumber = seasonNum,
-                    episodeNumber = epNum,
-                    title = cleanEpTitle.ifBlank { "Episode $epNum" },
-                    streamUrl = fv.entry.url,
-                    subtitleUrl = fv.subs.firstOrNull()?.url,
-                    subtitleTracksJson = json.encodeToString(fv.subs),
-                    audioTracksJson = json.encodeToString(fv.audios),
-                    fileName = fv.entry.name,
-                    quality = parsed.quality ?: item.quality,
-                    fileSizeBytes = fv.entry.sizeBytes
-                )
-            }.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }, { it.fileName }))
-
-            val updated = item.copy(
-                mediaType = MediaType.TV_SERIES,
-                streamUrl = episodes.first().streamUrl,
-                posterUrl = item.posterUrl ?: rootPoster,
-                quality = item.quality ?: episodes.firstOrNull()?.quality,
-                seasonCount = episodes.map { it.seasonNumber }.distinct().size,
-                episodeCount = episodes.size
-            )
-            PostDetailResult(updated, episodes)
-        } else {
-            val main = allVideos.maxByOrNull { it.entry.sizeBytes ?: 0L } ?: allVideos.first()
-            val parsed = MediaMetadataParser.parse(main.entry.name, main.folderName)
-            val updated = item.copy(
-                mediaType = MediaType.MOVIE,
-                streamUrl = main.entry.url,
-                originalFileName = main.entry.name,
-                subtitleUrl = main.subs.firstOrNull()?.url ?: item.subtitleUrl,
-                subtitleTracksJson = json.encodeToString(main.subs),
-                audioTracksJson = json.encodeToString(main.audios),
-                posterUrl = item.posterUrl ?: rootPoster,
-                quality = item.quality ?: parsed.quality,
-                fileSizeBytes = main.entry.sizeBytes ?: item.fileSizeBytes
-            )
-            PostDetailResult(updated, emptyList())
-        }
+        PostDetailResult(updated, emptyList())
     }
 
     /**
@@ -1138,6 +915,17 @@ class BdixMediaCrawler(
         val dedupItems = mediaItems.distinctBy { it.id }
         val movieCount = dedupItems.count { it.mediaType == MediaType.MOVIE }
         val seriesCount = dedupItems.count { it.mediaType == MediaType.TV_SERIES || it.mediaType == MediaType.TV_SHOW }
+
+        onProgress(
+            CrawlProgress(
+                server.id,
+                server.name,
+                "Loaded $movieCount Movies & $seriesCount TV Series from CircleFTP",
+                fetchedPages,
+                dedupItems.size,
+                isFinished = true
+            )
+        )
 
         return CrawlResult(
             items = dedupItems,

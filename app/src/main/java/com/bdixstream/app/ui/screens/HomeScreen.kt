@@ -75,6 +75,7 @@ fun HomeScreen(
     serverBanner: ActiveServerBanner,
     isBusySyncing: Boolean,
     isCastConnected: Boolean,
+    onMenuClick: () -> Unit,
     onCastClick: () -> Unit,
     onSearchClick: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
@@ -96,6 +97,7 @@ fun HomeScreen(
             serverPillText = serverBanner.statusText,
             isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
+            onMenuClick = onMenuClick,
             onServerPillClick = onRefreshCircleFtp,
             onSearchClick = onSearchClick,
             onCastClick = onCastClick
