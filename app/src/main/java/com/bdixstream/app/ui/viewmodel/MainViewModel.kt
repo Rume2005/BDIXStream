@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.bdixstream.app.BuildConfig
 import com.bdixstream.app.data.local.BdixServerEntity
 import com.bdixstream.app.data.local.EpisodeEntity
 import com.bdixstream.app.data.local.MediaItemEntity
@@ -17,6 +18,8 @@ import com.bdixstream.app.data.model.ServerStatus
 import com.bdixstream.app.data.model.SortOption
 import com.bdixstream.app.data.repository.BdixRepository
 import com.bdixstream.app.data.repository.LibraryQueryEngine
+import com.bdixstream.app.update.AppUpdateChecker
+import com.bdixstream.app.update.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,7 +56,10 @@ data class ActiveServerBanner(
     val statusText: String = "CircleFTP"
 )
 
-class MainViewModel(private val repository: BdixRepository) : ViewModel() {
+class MainViewModel(
+    private val repository: BdixRepository,
+    private val updateChecker: AppUpdateChecker
+) : ViewModel() {
 
     val servers: StateFlow<List<BdixServerEntity>> = repository.serversFlow
         .distinctUntilChanged()
@@ -238,6 +244,15 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     private val _isPingingCircleFtp = MutableStateFlow(false)
     val isPingingCircleFtp: StateFlow<Boolean> = _isPingingCircleFtp.asStateFlow()
 
+    private val _connectionError = MutableStateFlow<String?>(null)
+    val connectionError: StateFlow<String?> = _connectionError.asStateFlow()
+
+    private val _isCheckingUpdate = MutableStateFlow(false)
+    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+    private val _updateCheckResult = MutableStateFlow<UpdateCheckResult?>(null)
+    val updateCheckResult: StateFlow<UpdateCheckResult?> = _updateCheckResult.asStateFlow()
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -256,11 +271,11 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
                 val ms = circle.latencyMs?.let { " • ${it}ms" }.orEmpty()
                 "CircleFTP$ms"
             }
-            else -> "CircleFTP"
+            else -> "CircleFTP Offline"
         }
         ActiveServerBanner(
             activeServer = circle,
-            isOnline = online || circle != null,
+            isOnline = online,
             statusText = pill
         )
     }
@@ -273,8 +288,15 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             repository.initializeIfNeeded()
             // Automatically load missing posters in the background immediately on startup
             triggerAutoPosterHydration(limit = 60)
-            // Fast lightweight ping so Me tab shows fresh live latency without forcing a full sync
-            launch { runCatching { repository.pingCircleFtp() } }
+            // Fast lightweight ping so we immediately know whether user's ISP has CircleFTP BDIX
+            launch {
+                val pinged = runCatching { repository.pingCircleFtp() }.getOrNull()
+                if (pinged != null && pinged.status == ServerStatus.ONLINE) {
+                    _connectionError.value = null
+                } else {
+                    _connectionError.value = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
+                }
+            }
             // Only auto-sync on startup if not yet synced or cooldown (>6h) expired — instant app open!
             if (repository.shouldAutoSyncOnLaunch()) {
                 syncCircleFtp(silent = true)
@@ -308,18 +330,36 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         }
     }
 
+    fun checkForUpdates() {
+        if (_isCheckingUpdate.value) return
+        viewModelScope.launch {
+            _isCheckingUpdate.value = true
+            val result = updateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            _isCheckingUpdate.value = false
+            _updateCheckResult.value = result
+        }
+    }
+
+    fun dismissUpdateResult() {
+        _updateCheckResult.value = null
+    }
+
     fun pingCircleFtpNow(showToast: Boolean = true) {
         if (_isPingingCircleFtp.value) return
         viewModelScope.launch {
             _isPingingCircleFtp.value = true
             val result = runCatching { repository.pingCircleFtp() }.getOrNull()
             _isPingingCircleFtp.value = false
-            if (showToast && result != null) {
-                val ms = result.latencyMs?.let { "${it} ms" } ?: "Unreachable"
-                _snackbarMessage.value = if (result.status == ServerStatus.ONLINE) {
-                    "CircleFTP online • Ping $ms"
-                } else {
-                    "CircleFTP unreachable — check BDIX Wi-Fi"
+            if (result != null && result.status == ServerStatus.ONLINE) {
+                _connectionError.value = null
+                if (showToast) {
+                    val ms = result.latencyMs?.let { "${it} ms" } ?: "Online"
+                    _snackbarMessage.value = "CircleFTP online • Ping $ms"
+                }
+            } else {
+                _connectionError.value = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
+                if (showToast) {
+                    _snackbarMessage.value = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
                 }
             }
         }
@@ -345,16 +385,22 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             }
             _crawlProgress.value = null
 
-            if (summary.syncedTitleCount > 0) {
+            if (summary.isOnline && summary.syncedTitleCount > 0) {
+                _connectionError.value = null
                 if (!silent) {
                     val ms = summary.server.latencyMs?.let { " (${it}ms)" }.orEmpty()
                     _snackbarMessage.value = "CircleFTP synced$ms • ${summary.syncedTitleCount} live titles"
                 }
                 // Automatically fetch posters for newly synced items
                 triggerAutoPosterHydration(limit = 60)
+            } else if (!summary.isOnline) {
+                val err = summary.errorMessage ?: BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
+                _connectionError.value = err
+                if (!silent) {
+                    _snackbarMessage.value = err
+                }
             } else if (!silent) {
-                _snackbarMessage.value = summary.errorMessage
-                    ?: "Using preloaded catalog. Connect to CircleFTP BDIX Wi-Fi to load live titles."
+                _snackbarMessage.value = summary.errorMessage ?: "CircleFTP synced — no new titles returned"
             }
         }
     }
@@ -431,7 +477,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     fun resetAndReseedCatalog() {
         viewModelScope.launch {
             repository.resetAndReseedCatalog()
-            _snackbarMessage.value = "Catalog reset to preloaded titles — syncing CircleFTP..."
+            _snackbarMessage.value = "Catalog cache cleared — syncing live CircleFTP API..."
             syncCircleFtp(silent = false)
         }
     }
@@ -474,6 +520,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
                 _liveSearchNote.value = "Searching CircleFTP for \"$trimmed\"..."
                 val liveHits = repository.searchLiveOnCircleFtp(trimmed)
                 _liveSearchNote.value = if (liveHits.isNotEmpty()) {
+                    _connectionError.value = null
                     triggerAutoPosterHydration(limit = 24)
                     "Found ${liveHits.size} live title${if (liveHits.size == 1) "" else "s"} on CircleFTP"
                 } else {
@@ -482,7 +529,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                _liveSearchNote.value = "Showing offline catalog • Try More (☰) Direct Links"
+                _liveSearchNote.value = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
             } finally {
                 _isLiveSearching.value = false
             }
@@ -497,10 +544,13 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         _searchFilter.value = LibraryFilter(selectedGenres = setOf(genre), sortBy = SortOption.IMDB_RATING_DESC)
     }
 
-    class Factory(private val repository: BdixRepository) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: BdixRepository,
+        private val updateChecker: AppUpdateChecker
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(repository) as T
+            return MainViewModel(repository, updateChecker) as T
         }
     }
 }

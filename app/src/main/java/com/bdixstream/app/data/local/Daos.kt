@@ -69,7 +69,17 @@ interface BdixServerDao {
 
 @Dao
 interface MediaItemDao {
-    @Query("SELECT * FROM media_items ORDER BY addedAt DESC, COALESCE(imdbRating, 0.0) DESC, title ASC")
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE remotePostId IS NOT NULL
+          AND remotePostId != ''
+          AND remotePostId NOT LIKE 'dir:%'
+          AND remotePostId NOT LIKE 'dlhist:%'
+          AND streamUrl NOT LIKE 'circleftp://%'
+        ORDER BY addedAt DESC, COALESCE(imdbRating, 0.0) DESC, title ASC
+        """
+    )
     fun observeAllMedia(): Flow<List<MediaItemEntity>>
 
     @Query("SELECT * FROM media_items WHERE lastPlayedAt IS NOT NULL AND lastPositionMs > 0 ORDER BY lastPlayedAt DESC LIMIT 15")
@@ -90,13 +100,13 @@ interface MediaItemDao {
     @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
     suspend fun getMediaById(id: String): MediaItemEntity?
 
-    @Query("SELECT * FROM media_items WHERE metadataEnriched = 0 ORDER BY addedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM media_items WHERE metadataEnriched = 0 AND remotePostId IS NOT NULL AND remotePostId NOT LIKE 'dlhist:%' ORDER BY addedAt DESC LIMIT :limit")
     suspend fun getUnenrichedMedia(limit: Int): List<MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE posterUrl IS NULL OR posterUrl = '' ORDER BY COALESCE(imdbRating, 0.0) DESC, addedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM media_items WHERE (posterUrl IS NULL OR posterUrl = '') AND remotePostId IS NOT NULL AND remotePostId NOT LIKE 'dlhist:%' ORDER BY COALESCE(imdbRating, 0.0) DESC, addedAt DESC LIMIT :limit")
     suspend fun getMediaMissingPosters(limit: Int): List<MediaItemEntity>
 
-    @Query("SELECT * FROM media_items WHERE serverId = :serverId")
+    @Query("SELECT * FROM media_items WHERE serverId = :serverId AND remotePostId IS NOT NULL AND remotePostId NOT LIKE 'dlhist:%'")
     suspend fun getMediaByServer(serverId: String): List<MediaItemEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -117,17 +127,38 @@ interface MediaItemDao {
     @Query("UPDATE media_items SET lastPlayedAt = NULL, lastPositionMs = 0, durationMs = 0")
     suspend fun clearWatchHistory()
 
+    @Query("DELETE FROM media_items WHERE remotePostId LIKE 'dlhist:%'")
+    suspend fun clearDirectLinkHistoryItems()
+
     @Query("UPDATE media_items SET lastPlayedAt = :playedAt, lastPositionMs = :positionMs, durationMs = :durationMs WHERE id = :mediaId")
     suspend fun updatePlaybackProgress(mediaId: String, playedAt: Long, positionMs: Long, durationMs: Long)
 
-    @Query("DELETE FROM media_items WHERE remotePostId LIKE 'dir:%' OR streamUrl LIKE '%/'")
-    suspend fun purgeDirectLinkItems()
+    @Query(
+        """
+        DELETE FROM media_items
+        WHERE (remotePostId IS NULL OR remotePostId = '' OR remotePostId LIKE 'dir:%' OR streamUrl LIKE 'circleftp://%' OR streamUrl LIKE '%/')
+          AND (remotePostId IS NULL OR remotePostId NOT LIKE 'dlhist:%')
+        """
+    )
+    suspend fun purgeNonApiCatalogItems()
 
-    @Query("SELECT COUNT(*) FROM media_items WHERE remotePostId IS NOT NULL AND remotePostId NOT LIKE 'dir:%'")
+    @Query(
+        """
+        SELECT COUNT(*) FROM media_items
+        WHERE remotePostId IS NOT NULL
+          AND remotePostId != ''
+          AND remotePostId NOT LIKE 'dir:%'
+          AND remotePostId NOT LIKE 'dlhist:%'
+          AND streamUrl NOT LIKE 'circleftp://%'
+        """
+    )
     suspend fun countLiveApiItems(): Int
 
     @Query("DELETE FROM media_items WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)
+
+    @Query("DELETE FROM media_items WHERE remotePostId IS NULL OR remotePostId NOT LIKE 'dlhist:%'")
+    suspend fun clearAllCatalogMedia()
 
     @Query("DELETE FROM media_items")
     suspend fun clearAllMedia()

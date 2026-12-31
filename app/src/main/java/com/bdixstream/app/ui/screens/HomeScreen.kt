@@ -73,6 +73,7 @@ fun HomeScreen(
     availableLanguages: List<String>,
     availableGenres: List<String>,
     serverBanner: ActiveServerBanner,
+    connectionError: String? = null,
     isBusySyncing: Boolean,
     isCastConnected: Boolean,
     onMenuClick: () -> Unit,
@@ -115,6 +116,16 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (!connectionError.isNullOrBlank() && sections.featured != null) {
+                item(key = "connection_error_banner") {
+                    CircleFtpUnavailableCard(
+                        errorMessage = connectionError,
+                        isBusySyncing = isBusySyncing,
+                        onRetry = onRefreshCircleFtp
+                    )
+                }
+            }
+
             // Featured Hero Banner with IMDb Rating, Poster & Synopsis
             if (sections.featured != null) {
                 item(key = "hero", contentType = "hero") {
@@ -126,7 +137,15 @@ fun HomeScreen(
                 }
             } else {
                 item(key = "empty_welcome", contentType = "empty") {
-                    EmptyLibraryCard(onRefresh = onRefreshCircleFtp)
+                    if (!connectionError.isNullOrBlank()) {
+                        CircleFtpUnavailableCard(
+                            errorMessage = connectionError,
+                            isBusySyncing = isBusySyncing,
+                            onRetry = onRefreshCircleFtp
+                        )
+                    } else {
+                        EmptyLibraryCard(isBusySyncing = isBusySyncing, onRefresh = onRefreshCircleFtp)
+                    }
                 }
             }
 
@@ -416,7 +435,57 @@ private fun FeaturedHeroBanner(
 }
 
 @Composable
+private fun CircleFtpUnavailableCard(
+    errorMessage: String,
+    isBusySyncing: Boolean,
+    onRetry: () -> Unit
+) {
+    Surface(
+        color = BdixColors.RoseError.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .border(1.dp, BdixColors.RoseError.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Text(
+                text = "CircleFTP Connection Error",
+                color = BdixColors.RoseError,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = errorMessage,
+                color = BdixColors.TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = onRetry,
+                enabled = !isBusySyncing,
+                colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (isBusySyncing) "Checking CircleFTP..." else "Retry CircleFTP Connection",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun EmptyLibraryCard(
+    isBusySyncing: Boolean,
     onRefresh: () -> Unit
 ) {
     Surface(
@@ -428,18 +497,27 @@ private fun EmptyLibraryCard(
             .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(16.dp))
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
-            Text("Loading CircleFTP Catalog...", color = BdixColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = if (isBusySyncing) "Loading CircleFTP Catalog..." else "CircleFTP Catalog Ready to Sync",
+                color = BdixColors.TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Fetching Movies & TV Series directly from http://new.circleftp.net/.",
+                "Fetching available Movies & TV Series directly from http://new.circleftp.net/ API.",
                 color = BdixColors.TextSecondary,
                 fontSize = 13.sp
             )
             Spacer(Modifier.height(12.dp))
-            Button(onClick = onRefresh, colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson)) {
+            Button(
+                onClick = onRefresh,
+                enabled = !isBusySyncing,
+                colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson)
+            ) {
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Sync CircleFTP Now")
+                Text(if (isBusySyncing) "Syncing..." else "Sync CircleFTP Now")
             }
         }
     }

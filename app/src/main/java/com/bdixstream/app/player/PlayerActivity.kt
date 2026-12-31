@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
+import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -28,6 +29,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -41,6 +43,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -95,13 +98,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -120,6 +127,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -546,7 +555,7 @@ class PlayerActivity : ComponentActivity() {
                         nextGain
                     },
                     onAdjustSubtitleDelay = { newDelayMs ->
-                        val clamped = newDelayMs.coerceIn(-30_000L, 30_000L)
+                        val clamped = newDelayMs.coerceIn(-60_000L, 60_000L)
                         val increased = clamped > subtitleDelayMsState
                         activeSubtitleDelayMs = clamped
                         subtitleDelayMsState = clamped
@@ -556,7 +565,7 @@ class PlayerActivity : ComponentActivity() {
                         }
                     },
                     onSubtitleBottomPctChange = { pct ->
-                        subtitleBottomPct = pct.coerceIn(0f, 60f)
+                        subtitleBottomPct = pct.coerceIn(0f, 100f)
                     },
                     onSubtitleTextScaleChange = { scale ->
                         subtitleTextScale = scale.coerceIn(0.6f, 2.0f)
@@ -838,6 +847,7 @@ private fun BdixCinemaPlayerScreen(
 ) {
     var isLocked by remember { mutableStateOf(false) }
     var unlockButtonVisible by remember { mutableStateOf(false) }
+    var isSlidingUnlock by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -860,6 +870,7 @@ private fun BdixCinemaPlayerScreen(
     var showAudioDialog by remember { mutableStateOf(false) }
     var showSubtitleDialog by remember { mutableStateOf(false) }
     var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
+    var rawCues by remember { mutableStateOf<List<Cue>>(emptyList()) }
     var hudMessage by remember { mutableStateOf<String?>(null) }
     var hudIsBrightness by remember { mutableStateOf(false) }
 
@@ -871,7 +882,7 @@ private fun BdixCinemaPlayerScreen(
     BackHandler(enabled = isLocked) {
         unlockButtonVisible = true
         hudIsBrightness = false
-        hudMessage = "Player locked • Tap Unlock"
+        hudMessage = "Player locked • Slide to unlock"
     }
 
     fun seekByDelta(deltaMs: Long) {
@@ -917,6 +928,10 @@ private fun BdixCinemaPlayerScreen(
             }
 
             override fun onTracksChanged(tracks: Tracks) { currentTracks = tracks }
+
+            override fun onCues(cueGroup: CueGroup) {
+                rawCues = cueGroup.cues
+            }
 
             override fun onPlayerError(error: PlaybackException) {
                 if (latestTryFallback()) {
@@ -964,9 +979,9 @@ private fun BdixCinemaPlayerScreen(
         }
     }
 
-    LaunchedEffect(unlockButtonVisible, isLocked) {
-        if (isLocked && unlockButtonVisible) {
-            delay(3_000L)
+    LaunchedEffect(unlockButtonVisible, isLocked, isSlidingUnlock) {
+        if (isLocked && unlockButtonVisible && !isSlidingUnlock) {
+            delay(4_000L)
             unlockButtonVisible = false
         }
     }
@@ -991,16 +1006,12 @@ private fun BdixCinemaPlayerScreen(
                     useController = false
                     this.resizeMode = resizeMode
                     setKeepContentOnPlayerReset(true)
+                    subtitleView?.visibility = View.GONE
                 }
             },
             update = { view ->
                 view.resizeMode = resizeMode
-                view.subtitleView?.let { sv ->
-                    sv.setBottomPaddingFraction((subtitleBottomPct / 100f).coerceIn(0f, 0.65f))
-                    sv.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * subtitleTextScale.coerceIn(0.6f, 2.0f))
-                    val extraShiftPx = -((subtitleBottomPct - 8f) / 100f) * view.height.coerceAtLeast(1) * 0.45f
-                    sv.translationY = extraShiftPx
-                }
+                view.subtitleView?.visibility = View.GONE
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -1008,6 +1019,29 @@ private fun BdixCinemaPlayerScreen(
                     scaleX = videoZoomScale,
                     scaleY = videoZoomScale
                 )
+        )
+
+        // Dedicated SubtitleView overlay so cues move smoothly across the entire video height
+        // from Lower Side (0%) -> Middle (50%) -> Upper Side (100%) regardless of pinch zoom
+        AndroidView(
+            factory = { ctx ->
+                SubtitleView(ctx).apply {
+                    setApplyEmbeddedStyles(false)
+                    setApplyEmbeddedFontSizes(false)
+                    setUserDefaultStyle()
+                    setUserDefaultTextSize()
+                }
+            },
+            update = { sv ->
+                sv.setApplyEmbeddedStyles(false)
+                sv.setApplyEmbeddedFontSizes(false)
+                sv.setBottomPaddingFraction(0.02f)
+                sv.setFractionalTextSize(
+                    SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * subtitleTextScale.coerceIn(0.6f, 2.0f)
+                )
+                sv.setCues(PlayerSeekHelper.repositionCues(rawCues, subtitleBottomPct / 100f))
+            },
+            modifier = Modifier.fillMaxSize()
         )
 
         // Gesture Surface: disabled completely when Player Lock is ON (except showing the Unlock pill!)
@@ -1156,47 +1190,26 @@ private fun BdixCinemaPlayerScreen(
             }
         }
 
-        // Floating UNLOCK button shown ONLY when Player Lock is active and screen was tapped
+        // Bottom SLIDE-TO-UNLOCK bar shown ONLY when Player Lock is active and screen was tapped
         AnimatedVisibility(
             visible = isLocked && unlockButtonVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 24.dp)
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 26.dp)
         ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.80f),
-                shape = RoundedCornerShape(28.dp),
-                modifier = Modifier
-                    .border(1.2.dp, BdixColors.ImdbGold, RoundedCornerShape(28.dp))
-                    .clickable {
-                        isLocked = false
-                        unlockButtonVisible = false
-                        controlsVisible = true
-                        hudIsBrightness = false
-                        hudMessage = "Controls unlocked"
-                    }
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = "Unlock Player",
-                        tint = BdixColors.ImdbGold,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Unlock",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.5.sp
-                    )
+            SlideToUnlockBar(
+                onDraggingChange = { dragging -> isSlidingUnlock = dragging },
+                onUnlocked = {
+                    isLocked = false
+                    isSlidingUnlock = false
+                    unlockButtonVisible = false
+                    controlsVisible = true
+                    hudIsBrightness = false
+                    hudMessage = "Controls unlocked"
                 }
-            }
+            )
         }
 
         // Cinema Overlay Controls (completely hidden & disabled while locked!)
@@ -1218,7 +1231,7 @@ private fun BdixCinemaPlayerScreen(
                         )
                     )
             ) {
-                // Top Control Bar: Back, Title, 3x Boost, Speed (0.5x–2x), Audio, Subtitles, Aspect, Lock, PiP, Cast
+                // Top Control Bar: Back, Title, 3x Boost, Speed (0.5x–2x), Audio, Subtitles, Aspect, PiP, Cast
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -1325,12 +1338,16 @@ private fun BdixCinemaPlayerScreen(
                         )
                     }
 
-                    // Dedicated Multi-Subtitle + Phone Storage + Sync & Position Picker
+                    // Dedicated Multi-Subtitle + Phone Storage + Time Sync & Position Picker
                     IconButton(onClick = { showSubtitleDialog = true }) {
                         Icon(
                             imageVector = Icons.Default.Subtitles,
                             contentDescription = "Subtitles",
-                            tint = if (ftpSubtitleTracks.isNotEmpty() || subtitleDelayMs != 0L) BdixColors.ImdbGold else Color.White
+                            tint = if (ftpSubtitleTracks.isNotEmpty() || subtitleDelayMs != 0L || abs(subtitleBottomPct - 8f) > 0.5f) {
+                                BdixColors.ImdbGold
+                            } else {
+                                Color.White
+                            }
                         )
                     }
 
@@ -1352,20 +1369,6 @@ private fun BdixCinemaPlayerScreen(
                         Icon(Icons.Default.AspectRatio, contentDescription = "Aspect", tint = Color.White)
                     }
 
-                    // Player Lock button
-                    IconButton(onClick = {
-                        isLocked = true
-                        controlsVisible = false
-                        unlockButtonVisible = true
-                        showAudioDialog = false
-                        showSubtitleDialog = false
-                        showSpeedDialog = false
-                        hudIsBrightness = false
-                        hudMessage = "Player locked • Tap Unlock"
-                    }) {
-                        Icon(Icons.Default.LockOpen, contentDescription = "Lock Player", tint = Color.White)
-                    }
-
                     IconButton(onClick = onEnterPip) {
                         Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White)
                     }
@@ -1378,6 +1381,33 @@ private fun BdixCinemaPlayerScreen(
                             tint = if (isCastConnected) BdixColors.Emerald else Color.White
                         )
                     }
+                }
+
+                // Middle-Left Player Lock Button (disables all touch controls & gestures until Slide to Unlock)
+                IconButton(
+                    onClick = {
+                        isLocked = true
+                        controlsVisible = false
+                        unlockButtonVisible = true
+                        showAudioDialog = false
+                        showSubtitleDialog = false
+                        showSpeedDialog = false
+                        hudIsBrightness = false
+                        hudMessage = "Player locked • Slide to unlock"
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 20.dp)
+                        .size(48.dp)
+                        .background(Color.Black.copy(alpha = 0.58f), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LockOpen,
+                        contentDescription = "Lock Player",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
 
                 // Center Transport Buttons
@@ -1694,6 +1724,112 @@ private fun AudioTrackPickerDialog(
     )
 }
 
+@Composable
+private fun SlideToUnlockBar(
+    onDraggingChange: (Boolean) -> Unit,
+    onUnlocked: () -> Unit
+) {
+    val density = LocalDensity.current
+    val thumbSize = 44.dp
+    val horizontalPad = 5.dp
+    val thumbPx = with(density) { thumbSize.toPx() }
+    val padPx = with(density) { horizontalPad.toPx() }
+
+    var trackWidthPx by remember { mutableFloatStateOf(0f) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var unlockedOnce by remember { mutableStateOf(false) }
+
+    val maxDragPx = (trackWidthPx - thumbPx - padPx * 2f).coerceAtLeast(1f)
+    val fraction = (dragOffsetPx / maxDragPx).coerceIn(0f, 1f)
+    val readyToUnlock = PlayerSeekHelper.isSlideUnlockComplete(fraction)
+
+    Box(
+        modifier = Modifier
+            .width(276.dp)
+            .height(54.dp)
+            .clip(RoundedCornerShape(27.dp))
+            .background(Color.Black.copy(alpha = 0.80f))
+            .border(
+                width = 1.25.dp,
+                color = if (readyToUnlock) BdixColors.Emerald else BdixColors.ImdbGold.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(27.dp)
+            )
+            .onSizeChanged { trackWidthPx = it.width.toFloat() }
+            .pointerInput(maxDragPx) {
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        onDraggingChange(true)
+                    },
+                    onDragCancel = {
+                        dragOffsetPx = 0f
+                        onDraggingChange(false)
+                    },
+                    onDragEnd = {
+                        val reached = PlayerSeekHelper.isSlideUnlockComplete(dragOffsetPx / maxDragPx)
+                        if (reached && !unlockedOnce) {
+                            unlockedOnce = true
+                            onUnlocked()
+                        } else {
+                            dragOffsetPx = 0f
+                        }
+                        onDraggingChange(false)
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        if (unlockedOnce) return@detectHorizontalDragGestures
+                        dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(0f, maxDragPx)
+                        if (dragOffsetPx / maxDragPx >= 0.96f) {
+                            unlockedOnce = true
+                            onDraggingChange(false)
+                            onUnlocked()
+                        }
+                    }
+                )
+            }
+    ) {
+        // Active slide fill trail behind the thumb
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(((dragOffsetPx + thumbPx + padPx) / trackWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f))
+                .height(54.dp)
+                .background(
+                    if (readyToUnlock) BdixColors.Emerald.copy(alpha = 0.28f)
+                    else BdixColors.Crimson.copy(alpha = 0.28f)
+                )
+        )
+
+        // Centered prompt text fading out as the user slides right
+        Text(
+            text = if (readyToUnlock) "Release to unlock" else "Slide to unlock   ››",
+            color = if (readyToUnlock) BdixColors.Emerald else Color.White.copy(alpha = (0.92f - fraction * 0.7f).coerceAtLeast(0.2f)),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(start = 24.dp)
+        )
+
+        // Draggable Lock thumb
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = horizontalPad)
+                .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(if (readyToUnlock) BdixColors.Emerald else BdixColors.Crimson)
+        ) {
+            Icon(
+                imageVector = if (readyToUnlock) Icons.Default.LockOpen else Icons.Default.Lock,
+                contentDescription = "Slide to unlock",
+                tint = Color.White,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun SubtitleTrackPickerDialog(
@@ -1710,173 +1846,307 @@ private fun SubtitleTrackPickerDialog(
 ) {
     val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
     val subtitlesDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Tracks, 1 = Time Sync, 2 = Position
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = BdixColors.Surface,
         titleContentColor = Color.White,
         textContentColor = Color(0xFFCBD5E1),
-        title = { Text("Subtitles, Sync & Position", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.verticalScroll(rememberScrollState())
-            ) {
-                OutlinedButton(
-                    onClick = onPickLocalSubtitle,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Load Subtitle from Phone Storage", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-
-                Text(
-                    text = (if (subtitlesDisabled) "✓  " else "    ") + "Off (Disable Subtitles)",
-                    color = if (subtitlesDisabled) Color.White else BdixColors.TextSecondary,
-                    fontWeight = if (subtitlesDisabled) FontWeight.Bold else FontWeight.Normal,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            player.trackSelectionParameters = player.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                .build()
-                            onDismiss()
-                        }
-                        .padding(vertical = 6.dp)
-                )
-
-                if (textGroups.isEmpty()) {
-                    Text("No embedded or FTP subtitle files found.", color = BdixColors.TextMuted, fontSize = 12.sp)
-                } else {
-                    HorizontalDivider(color = BdixColors.SurfaceBorder)
-                    var counter = 0
-                    textGroups.forEach { group ->
-                        for (trackIdx in 0 until group.length) {
-                            counter++
-                            val fmt = group.getTrackFormat(trackIdx)
-                            val isExternalFtp = fmt.id?.startsWith("ftp_sub_") == true
-                            val langName = readableLanguage(fmt.language)
-                            val label = buildList {
-                                fmt.label?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                    ?: langName?.let { add(it) }
-                                    ?: add("Subtitle $counter")
-                                if (isExternalFtp && fmt.label?.contains("FTP", true) != true && fmt.label?.contains("Phone", true) != true) {
-                                    add("FTP File")
-                                }
-                            }.joinToString(" • ")
-
-                            val selected = !subtitlesDisabled && group.isTrackSelected(trackIdx)
-                            Text(
-                                text = (if (selected) "✓  " else "    ") + label,
-                                color = if (selected) BdixColors.ImdbGold else BdixColors.TextPrimary,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 13.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        player.trackSelectionParameters = player.trackSelectionParameters
-                                            .buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
-                                            .build()
-                                        onDismiss()
-                                    }
-                                    .padding(vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-
-                // ---- Subtitle Sync (Delay / Advance) ----
-                HorizontalDivider(color = BdixColors.SurfaceBorder)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Subtitle Sync", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                    val delayText = when {
-                        subtitleDelayMs == 0L -> "0.0s (Synced)"
-                        subtitleDelayMs > 0L -> "+${String.format(Locale.US, "%.1f", subtitleDelayMs / 1000.0)}s (Later)"
-                        else -> "${String.format(Locale.US, "%.1f", subtitleDelayMs / 1000.0)}s (Earlier)"
-                    }
-                    Text(
-                        text = delayText,
-                        color = if (subtitleDelayMs == 0L) BdixColors.TextSecondary else BdixColors.Emerald,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp
-                    )
-                }
-
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Subtitles", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    SubtitleStepChip("-0.5s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs - 500L) }
-                    SubtitleStepChip("-0.1s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs - 100L) }
-                    SubtitleStepChip("Reset", Modifier.weight(1f)) { onAdjustSubtitleDelay(0L) }
-                    SubtitleStepChip("+0.1s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs + 100L) }
-                    SubtitleStepChip("+0.5s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs + 500L) }
+                    SubtitleTabButton("Tracks", selectedTab == 0, Modifier.weight(1f)) { selectedTab = 0 }
+                    SubtitleTabButton("Time Sync", selectedTab == 1, Modifier.weight(1f)) { selectedTab = 1 }
+                    SubtitleTabButton("Position", selectedTab == 2, Modifier.weight(1f)) { selectedTab = 2 }
                 }
-
-                // ---- Subtitle Vertical Position ----
-                HorizontalDivider(color = BdixColors.SurfaceBorder)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Vertical Position", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${subtitleBottomPct.roundToInt()}% from bottom", color = Color.White, fontSize = 12.sp)
-                        if (abs(subtitleBottomPct - 8f) > 0.5f) {
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                when (selectedTab) {
+                    0 -> {
+                        // ---- TAB 0: TRACKS ----
+                        OutlinedButton(
+                            onClick = onPickLocalSubtitle,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
+                            Text("Load Subtitle from Phone Storage", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        Text(
+                            text = (if (subtitlesDisabled) "✓  " else "    ") + "Off (Disable Subtitles)",
+                            color = if (subtitlesDisabled) Color.White else BdixColors.TextSecondary,
+                            fontWeight = if (subtitlesDisabled) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    player.trackSelectionParameters = player.trackSelectionParameters
+                                        .buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                        .build()
+                                    onDismiss()
+                                }
+                                .padding(vertical = 6.dp)
+                        )
+
+                        if (textGroups.isEmpty()) {
+                            Text("No embedded or FTP subtitle files found.", color = BdixColors.TextMuted, fontSize = 12.sp)
+                        } else {
+                            HorizontalDivider(color = BdixColors.SurfaceBorder)
+                            var counter = 0
+                            textGroups.forEach { group ->
+                                for (trackIdx in 0 until group.length) {
+                                    counter++
+                                    val fmt = group.getTrackFormat(trackIdx)
+                                    val isExternalFtp = fmt.id?.startsWith("ftp_sub_") == true
+                                    val langName = readableLanguage(fmt.language)
+                                    val label = buildList {
+                                        fmt.label?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                            ?: langName?.let { add(it) }
+                                            ?: add("Subtitle $counter")
+                                        if (isExternalFtp && fmt.label?.contains("FTP", true) != true && fmt.label?.contains("Phone", true) != true) {
+                                            add("FTP File")
+                                        }
+                                    }.joinToString(" • ")
+
+                                    val selected = !subtitlesDisabled && group.isTrackSelected(trackIdx)
+                                    Text(
+                                        text = (if (selected) "✓  " else "    ") + label,
+                                        color = if (selected) BdixColors.ImdbGold else BdixColors.TextPrimary,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                player.trackSelectionParameters = player.trackSelectionParameters
+                                                    .buildUpon()
+                                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                    .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                                                    .build()
+                                                onDismiss()
+                                            }
+                                            .padding(vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    1 -> {
+                        // ---- TAB 1: TIME SYNCHRONIZATION ----
+                        val delayText = when {
+                            subtitleDelayMs == 0L -> "0.0s (Synced)"
+                            subtitleDelayMs > 0L -> "+${String.format(Locale.US, "%.1f", subtitleDelayMs / 1000.0)}s (Later)"
+                            else -> "${String.format(Locale.US, "%.1f", subtitleDelayMs / 1000.0)}s (Earlier)"
+                        }
+                        Surface(
+                            color = BdixColors.SurfaceElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp)
+                            ) {
+                                Text("Subtitle Time Sync", color = BdixColors.TextSecondary, fontSize = 11.5.sp)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = delayText,
+                                    color = if (subtitleDelayMs == 0L) Color.White else BdixColors.Emerald,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 19.sp
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Negative shows subtitles earlier • Positive delays subtitles",
+                                    color = BdixColors.TextMuted,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SubtitleStepChip("-1.0s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs - 1_000L) }
+                            SubtitleStepChip("-0.5s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs - 500L) }
+                            SubtitleStepChip("-0.1s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs - 100L) }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SubtitleStepChip("+0.1s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs + 100L) }
+                            SubtitleStepChip("+0.5s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs + 500L) }
+                            SubtitleStepChip("+1.0s", Modifier.weight(1f)) { onAdjustSubtitleDelay(subtitleDelayMs + 1_000L) }
+                        }
+
+                        val sliderSec = (subtitleDelayMs / 1000f).coerceIn(-30f, 30f)
+                        Slider(
+                            value = sliderSec,
+                            onValueChange = { sec ->
+                                val snappedMs = (sec * 10f).roundToInt() * 100L
+                                onAdjustSubtitleDelay(snappedMs)
+                            },
+                            valueRange = -30f..30f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = BdixColors.Crimson,
+                                activeTrackColor = BdixColors.Crimson,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("-30s Earlier", color = BdixColors.TextMuted, fontSize = 10.5.sp)
                             Text(
-                                text = "Reset",
+                                text = "Reset 0.0s",
                                 color = BdixColors.CrimsonSoft,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable { onSubtitleBottomPctChange(8f) }
+                                modifier = Modifier.clickable { onAdjustSubtitleDelay(0L) }
                             )
+                            Text("+30s Later", color = BdixColors.TextMuted, fontSize = 10.5.sp)
                         }
                     }
-                }
-                Slider(
-                    value = subtitleBottomPct,
-                    onValueChange = onSubtitleBottomPctChange,
-                    valueRange = 0f..60f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = BdixColors.Crimson,
-                        activeTrackColor = BdixColors.Crimson,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
 
-                // ---- Subtitle Size ----
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Subtitle Size", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                    Text("${(subtitleTextScale * 100f).roundToInt()}%", color = Color.White, fontSize = 12.sp)
+                    else -> {
+                        // ---- TAB 2: POSITION (LOWER SIDE TO UPPER SIDE) & SIZE ----
+                        val positionZoneLabel = when {
+                            subtitleBottomPct < 33f -> "Lower Side (${subtitleBottomPct.roundToInt()}%)"
+                            subtitleBottomPct > 67f -> "Upper Side (${subtitleBottomPct.roundToInt()}%)"
+                            else -> "Middle (${subtitleBottomPct.roundToInt()}%)"
+                        }
+
+                        // Live miniature 16:9 screen preview showing subtitle vertical placement
+                        val previewHeightDp = 84.dp
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(previewHeightDp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0B0E14))
+                                .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(10.dp))
+                        ) {
+                            Text(
+                                text = "UPPER",
+                                color = Color.White.copy(alpha = 0.22f),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                            )
+                            Text(
+                                text = "LOWER",
+                                color = Color.White.copy(alpha = 0.22f),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                            )
+
+                            val normPos = (subtitleBottomPct / 100f).coerceIn(0f, 1f)
+                            val yBias = (1f - normPos) * 58f + 4f // 62dp near bottom -> 4dp near top
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .offset(y = yBias.dp)
+                            ) {
+                                Text(
+                                    text = "Sample Subtitle Preview",
+                                    color = BdixColors.ImdbGold,
+                                    fontSize = (10f * subtitleTextScale.coerceIn(0.75f, 1.35f)).sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Vertical Position", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text(positionZoneLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SubtitleStepChip("Lower", Modifier.weight(1f), selected = subtitleBottomPct < 33f) {
+                                onSubtitleBottomPctChange(8f)
+                            }
+                            SubtitleStepChip("Middle", Modifier.weight(1f), selected = subtitleBottomPct in 33f..67f) {
+                                onSubtitleBottomPctChange(50f)
+                            }
+                            SubtitleStepChip("Upper", Modifier.weight(1f), selected = subtitleBottomPct > 67f) {
+                                onSubtitleBottomPctChange(92f)
+                            }
+                        }
+
+                        Slider(
+                            value = subtitleBottomPct,
+                            onValueChange = onSubtitleBottomPctChange,
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = BdixColors.Crimson,
+                                activeTrackColor = BdixColors.Crimson,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Lower Side (0%)", color = BdixColors.TextMuted, fontSize = 10.5.sp)
+                            Text("Upper Side (100%)", color = BdixColors.TextMuted, fontSize = 10.5.sp)
+                        }
+
+                        HorizontalDivider(color = BdixColors.SurfaceBorder)
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Subtitle Size", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Text("${(subtitleTextScale * 100f).roundToInt()}%", color = Color.White, fontSize = 12.sp)
+                        }
+                        Slider(
+                            value = subtitleTextScale,
+                            onValueChange = onSubtitleTextScaleChange,
+                            valueRange = 0.6f..2.0f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = BdixColors.ImdbGold,
+                                activeTrackColor = BdixColors.ImdbGold,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
-                Slider(
-                    value = subtitleTextScale,
-                    onValueChange = onSubtitleTextScaleChange,
-                    valueRange = 0.6f..2.0f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = BdixColors.ImdbGold,
-                        activeTrackColor = BdixColors.ImdbGold,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         },
         confirmButton = {
@@ -1886,20 +2156,60 @@ private fun SubtitleTrackPickerDialog(
 }
 
 @Composable
-private fun SubtitleStepChip(
+private fun SubtitleTabButton(
     label: String,
+    selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
-        color = BdixColors.SurfaceElevated,
+        color = if (selected) BdixColors.Crimson else BdixColors.SurfaceElevated,
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
-            .border(0.75.dp, BdixColors.SurfaceBorder, RoundedCornerShape(8.dp))
+            .border(
+                width = 0.75.dp,
+                color = if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)) {
+            Text(
+                text = label,
+                color = if (selected) Color.White else BdixColors.TextSecondary,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubtitleStepChip(
+    label: String,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) BdixColors.Crimson.copy(alpha = 0.22f) else BdixColors.SurfaceElevated,
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier
+            .border(
+                width = 0.75.dp,
+                color = if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder,
+                shape = RoundedCornerShape(8.dp)
+            )
             .clickable(onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
-            Text(text = label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = label,
+                color = if (selected) BdixColors.CrimsonSoft else Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }
@@ -1993,13 +2303,17 @@ private fun formatDuration(ms: Long): String {
 }
 
 /**
- * Pure seeking, speed & pinch-zoom math helpers:
+ * Pure seeking, speed, pinch-zoom, slide-to-unlock & subtitle positioning helpers:
  * - Safe +10s/-10s seeking when duration == C.TIME_UNSET or 0L
  * - Two-finger pinch zoom strictly clamped between 50% (0.5f) and 500% (5.0f)
  * - Playback speed presets spanning 0.5x to 2.0x
+ * - Full lower-side (0f) -> middle (0.5f) -> upper-side (1f) subtitle cue placement
+ * - Slide-to-unlock threshold check (>= 80% track travel)
  */
+@OptIn(UnstableApi::class)
 internal object PlayerSeekHelper {
     val PLAYBACK_SPEEDS: List<Float> = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+    const val SLIDE_UNLOCK_THRESHOLD = 0.80f
 
     fun computeTargetPositionMs(
         currentPositionMs: Long,
@@ -2015,4 +2329,37 @@ internal object PlayerSeekHelper {
     }
 
     fun clampZoomScale(scale: Float): Float = scale.coerceIn(0.5f, 5.0f)
+
+    fun isSlideUnlockComplete(fraction: Float): Boolean =
+        fraction.isFinite() && fraction >= SLIDE_UNLOCK_THRESHOLD
+
+    /**
+     * Maps normalized vertical position [0f = Lower Side .. 0.5f = Middle .. 1f = Upper Side]
+     * to Media3 `Cue` `(lineFraction, lineAnchor)` coordinates so every subtitle sits cleanly
+     * inside the video frame without ever clipping off top or bottom edges.
+     */
+    fun computeSubtitleLinePlacement(verticalFraction: Float): Pair<Float, Int> {
+        val clamped = verticalFraction.coerceIn(0f, 1f)
+        val line = 0.94f - clamped * 0.88f
+        val anchor = when {
+            clamped < 0.33f -> Cue.ANCHOR_TYPE_END
+            clamped > 0.67f -> Cue.ANCHOR_TYPE_START
+            else -> Cue.ANCHOR_TYPE_MIDDLE
+        }
+        return line to anchor
+    }
+
+    fun repositionCues(cues: List<Cue>, verticalFraction: Float): List<Cue> {
+        if (cues.isEmpty()) return cues
+        val clamped = verticalFraction.coerceIn(0f, 1f)
+        val (baseLine, anchor) = computeSubtitleLinePlacement(clamped)
+        val stackStep = if (clamped > 0.5f) 0.07f else -0.07f
+        return cues.mapIndexed { index, cue ->
+            val adjustedLine = (baseLine + index * stackStep).coerceIn(0.04f, 0.96f)
+            cue.buildUpon()
+                .setLine(adjustedLine, Cue.LINE_TYPE_FRACTION)
+                .setLineAnchor(anchor)
+                .build()
+        }
+    }
 }

@@ -18,6 +18,7 @@ import com.bdixstream.app.data.remote.MetadataEnricher
 import com.bdixstream.app.data.repository.BdixRepository
 import com.bdixstream.app.download.BdixDownloadManager
 import com.bdixstream.app.player.FtpLocalHttpProxy
+import com.bdixstream.app.update.AppUpdateChecker
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
@@ -31,6 +32,7 @@ class AppContainer(context: Context) {
     val enricher: MetadataEnricher = MetadataEnricher(apiHttpClient)
     val ftpProxy: FtpLocalHttpProxy = FtpLocalHttpProxy()
     val castManager: LanCastManager = LanCastManager(context.applicationContext, apiHttpClient)
+    val updateChecker: AppUpdateChecker = AppUpdateChecker(apiHttpClient)
 
     val repository: BdixRepository = BdixRepository(
         context = context.applicationContext,

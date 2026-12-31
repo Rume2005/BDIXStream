@@ -99,6 +99,7 @@ fun CatalogGridScreen(
     availableGenres: List<String>,
     availableYears: List<Int>,
     serverBanner: ActiveServerBanner,
+    connectionError: String? = null,
     isLiveSearching: Boolean,
     liveSearchNote: String? = null,
     onSubmitSearch: (() -> Unit)? = null,
@@ -398,15 +399,33 @@ fun CatalogGridScreen(
                     .then(if (onBackClick != null) Modifier.navigationBarsPadding() else Modifier)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("No matching titles found", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    val hasConnErr = !connectionError.isNullOrBlank() && filter.query.isBlank() && filter.activeFilterCount == 0
+                    Text(
+                        text = if (hasConnErr) "CircleFTP Connection Error" else "No matching titles found",
+                        color = if (hasConnErr) BdixColors.RoseError else BdixColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (showSearchBar) "Can't find it on the main CircleFTP API? Browse Direct Links in the More (☰) menu."
-                        else "Try adjusting your language, genre, release year, or IMDb rating filters.",
-                        color = BdixColors.TextSecondary,
+                        text = when {
+                            hasConnErr -> connectionError.orEmpty()
+                            showSearchBar -> "Can't find it on the main CircleFTP API? Browse Direct Links in the More (☰) menu."
+                            else -> "Try adjusting your language, genre, release year, or IMDb rating filters."
+                        },
+                        color = if (hasConnErr) BdixColors.TextPrimary else BdixColors.TextSecondary,
                         fontSize = 13.sp
                     )
-                    if (showSearchBar && onOpenMoreMenu != null) {
+                    if (hasConnErr) {
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = onRefreshCircleFtp,
+                            colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Retry Connection", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        }
+                    } else if (showSearchBar && onOpenMoreMenu != null) {
                         Spacer(Modifier.height(14.dp))
                         Button(
                             onClick = onOpenMoreMenu,

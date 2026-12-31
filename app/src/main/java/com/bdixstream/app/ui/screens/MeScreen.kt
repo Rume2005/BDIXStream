@@ -1,6 +1,8 @@
 package com.bdixstream.app.ui.screens
 
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -43,6 +45,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -96,6 +100,7 @@ import com.bdixstream.app.ui.components.StatusDot
 import com.bdixstream.app.ui.components.formatBytes
 import com.bdixstream.app.ui.theme.BdixColors
 import com.bdixstream.app.ui.viewmodel.ActiveServerBanner
+import com.bdixstream.app.update.UpdateCheckResult
 
 private const val ME_VIEW_MENU = 0
 private const val ME_VIEW_HISTORY = 1
@@ -108,10 +113,9 @@ private const val ME_VIEW_BUILDER_INFO = 7
 
 /**
  * List-organized "Me" tab hosting:
- * - CircleFTP Sync + Live Ping card (removed from top bar per user request)
- * - Watch History, Watch Later, Liked Content, Downloads (uncapped direct CircleFTP downloads)
- * - Settings (Refresh Rate, Theme Mode, AMOLED Pitch Black, Dynamic Theme, Download Folder,
- *   Catalog & IMDb, App Info, and Builder Info option)
+ * - CircleFTP Sync + Live Ping card (exclusively in Me tab)
+ * - Watch History (including Direct Link playback), Watch Later, Liked Content, Downloads
+ * - Settings, Check for Update (GitHub `Rume2005/Streamer`), App Info, and Builder Info
  */
 @Composable
 fun MeScreen(
@@ -122,9 +126,12 @@ fun MeScreen(
     settings: AppSettings,
     refreshRateInfo: RefreshRateInfo,
     serverBanner: ActiveServerBanner,
+    connectionError: String? = null,
     enrichProgress: EnrichProgress?,
     isBusySyncing: Boolean,
     isPinging: Boolean,
+    isCheckingUpdate: Boolean = false,
+    updateCheckResult: UpdateCheckResult? = null,
     isCastConnected: Boolean,
     onMenuClick: () -> Unit,
     onSearchClick: () -> Unit,
@@ -141,10 +148,13 @@ fun MeScreen(
     onClearWatchHistory: () -> Unit,
     onPingCircleFtp: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
+    onCheckForUpdate: () -> Unit = {},
+    onDismissUpdateResult: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onEnrichNow: () -> Unit,
     onResetCatalog: () -> Unit
 ) {
+    val context = LocalContext.current
     var activeView by rememberSaveable { mutableIntStateOf(ME_VIEW_MENU) }
 
     BackHandler(enabled = activeView != ME_VIEW_MENU) {
@@ -186,12 +196,15 @@ fun MeScreen(
                 downloadsCount = downloads.size,
                 activeDownloadsCount = downloads.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.RESOLVING },
                 serverBanner = serverBanner,
+                connectionError = connectionError,
                 isBusySyncing = isBusySyncing,
                 isPinging = isPinging,
+                isCheckingUpdate = isCheckingUpdate,
                 refreshRateInfo = refreshRateInfo,
                 settings = settings,
                 onPingCircleFtp = onPingCircleFtp,
                 onRefreshCircleFtp = onRefreshCircleFtp,
+                onCheckForUpdate = onCheckForUpdate,
                 onOpenHistory = { activeView = ME_VIEW_HISTORY },
                 onOpenWatchLater = { activeView = ME_VIEW_WATCH_LATER },
                 onOpenLiked = { activeView = ME_VIEW_LIKED },
@@ -263,6 +276,150 @@ fun MeScreen(
             }
         }
     }
+
+    if (updateCheckResult != null) {
+        AppUpdateResultDialog(
+            result = updateCheckResult,
+            onOpenUrl = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            },
+            onRetry = {
+                onDismissUpdateResult()
+                onCheckForUpdate()
+            },
+            onDismiss = onDismissUpdateResult
+        )
+    }
+}
+
+@Composable
+private fun AppUpdateResultDialog(
+    result: UpdateCheckResult,
+    onOpenUrl: (String) -> Unit,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BdixColors.Surface,
+        titleContentColor = BdixColors.TextPrimary,
+        textContentColor = BdixColors.TextSecondary,
+        title = {
+            Text(
+                text = when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> "Update Available (v${result.latestVersion})"
+                    is UpdateCheckResult.UpToDate -> "You're Up to Date"
+                    is UpdateCheckResult.Error -> "Update Check Failed"
+                },
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        Text(
+                            text = "Installed: v${result.currentVersion}  →  Latest: v${result.latestVersion}",
+                            color = BdixColors.Emerald,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        if (result.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = result.releaseNotes,
+                                color = BdixColors.TextSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                        Text(
+                            text = "Source: github.com/Rume2005/Streamer",
+                            color = BdixColors.TextMuted,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    is UpdateCheckResult.UpToDate -> {
+                        Text(
+                            text = "Streamer v${result.currentVersion} is the latest release on GitHub (Rume2005/Streamer).",
+                            color = BdixColors.TextPrimary,
+                            fontSize = 13.sp
+                        )
+                    }
+
+                    is UpdateCheckResult.Error -> {
+                        Text(
+                            text = result.message,
+                            color = BdixColors.RoseError,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val downloadTarget = result.apkDownloadUrl ?: result.releasePageUrl
+                    Button(
+                        onClick = {
+                            onOpenUrl(downloadTarget)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson)
+                    ) {
+                        Text(
+                            text = if (result.apkDownloadUrl != null) "Download APK" else "Open Release",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                is UpdateCheckResult.UpToDate -> {
+                    TextButton(onClick = onDismiss) {
+                        Text("OK", color = BdixColors.CrimsonSoft, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                is UpdateCheckResult.Error -> {
+                    TextButton(onClick = onRetry) {
+                        Text("Retry", color = BdixColors.CrimsonSoft, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    TextButton(onClick = {
+                        onOpenUrl(result.releasePageUrl)
+                        onDismiss()
+                    }) {
+                        Text("GitHub", color = BdixColors.TextSecondary)
+                    }
+                }
+
+                is UpdateCheckResult.UpToDate -> {
+                    TextButton(onClick = {
+                        onOpenUrl(result.releasePageUrl)
+                        onDismiss()
+                    }) {
+                        Text("View Releases", color = BdixColors.TextSecondary)
+                    }
+                }
+
+                is UpdateCheckResult.Error -> {
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = BdixColors.TextSecondary)
+                    }
+                }
+            }
+        }
+    )
 }
 
 @Composable
@@ -273,12 +430,15 @@ private fun MeListMenu(
     downloadsCount: Int,
     activeDownloadsCount: Int,
     serverBanner: ActiveServerBanner,
+    connectionError: String?,
     isBusySyncing: Boolean,
     isPinging: Boolean,
+    isCheckingUpdate: Boolean,
     refreshRateInfo: RefreshRateInfo,
     settings: AppSettings,
     onPingCircleFtp: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
+    onCheckForUpdate: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenWatchLater: () -> Unit,
     onOpenLiked: () -> Unit,
@@ -287,10 +447,11 @@ private fun MeListMenu(
     onOpenAppInfo: () -> Unit
 ) {
     val srv = serverBanner.activeServer
+    val isOnline = serverBanner.isOnline && connectionError.isNullOrBlank()
     val pingText = when {
         isPinging -> "Pinging..."
-        srv?.latencyMs != null -> "${srv.latencyMs} ms"
-        serverBanner.isOnline -> "Online"
+        isOnline && srv?.latencyMs != null -> "${srv.latencyMs} ms"
+        isOnline -> "Online"
         else -> "Offline"
     }
 
@@ -308,7 +469,11 @@ private fun MeListMenu(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(16.dp))
+                    .border(
+                        width = 1.dp,
+                        color = if (!connectionError.isNullOrBlank()) BdixColors.RoseError.copy(alpha = 0.55f) else BdixColors.SurfaceBorder,
+                        shape = RoundedCornerShape(16.dp)
+                    )
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -317,7 +482,7 @@ private fun MeListMenu(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            StatusDot(color = if (srv?.latencyMs != null || serverBanner.isOnline) BdixColors.Emerald else BdixColors.Amber)
+                            StatusDot(color = if (isOnline) BdixColors.Emerald else BdixColors.RoseError)
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text(
@@ -341,12 +506,23 @@ private fun MeListMenu(
                         ) {
                             Text(
                                 text = "Ping: $pingText",
-                                color = if (srv?.latencyMs != null) BdixColors.Emerald else BdixColors.ImdbGold,
+                                color = if (isOnline) BdixColors.Emerald else BdixColors.RoseError,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
+                    }
+
+                    if (!connectionError.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = connectionError,
+                            color = BdixColors.RoseError,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 16.sp
+                        )
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -422,7 +598,7 @@ private fun MeListMenu(
                         icon = Icons.Default.History,
                         iconTint = BdixColors.SkyBlue,
                         title = "Watch History",
-                        subtitle = "Recently watched titles & resume progress",
+                        subtitle = "Recently watched titles & Direct Link videos",
                         badgeCount = watchHistoryCount,
                         onClick = onOpenHistory
                     )
@@ -471,6 +647,19 @@ private fun MeListMenu(
                         subtitle = "${refreshRateInfo.activeHz}Hz • $themeSummary",
                         badgeCount = null,
                         onClick = onOpenSettings
+                    )
+                    HorizontalDivider(color = BdixColors.SurfaceBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                    MeMenuListRow(
+                        icon = Icons.Default.SystemUpdate,
+                        iconTint = BdixColors.SkyBlue,
+                        title = "Check for Update",
+                        subtitle = if (isCheckingUpdate) {
+                            "Checking GitHub (Rume2005/Streamer)..."
+                        } else {
+                            "Current v${BuildConfig.VERSION_NAME} • Tap to check GitHub"
+                        },
+                        badgeCount = null,
+                        onClick = onCheckForUpdate
                     )
                     HorizontalDivider(color = BdixColors.SurfaceBorder, modifier = Modifier.padding(horizontal = 16.dp))
                     MeMenuListRow(
@@ -1450,7 +1639,7 @@ private fun BuilderInfoCard() {
     MeSettingsCard(title = "Builder Info", icon = Icons.Default.Code) {
         AppInfoRow("App Name", "Streamer")
         AppInfoRow("Built By", "Rume2005")
-        AppInfoRow("Repository", "github.com/Rume2005/BDIXStream")
+        AppInfoRow("Repository", "github.com/Rume2005/Streamer")
         AppInfoRow("Stack", "Kotlin • Jetpack Compose • Media3 ExoPlayer • 16KB FFmpeg")
         AppInfoRow("Release Build", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
         AppInfoRow("Device OS", "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}")

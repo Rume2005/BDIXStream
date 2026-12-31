@@ -1,6 +1,8 @@
 package com.bdixstream.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -69,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -88,6 +91,7 @@ import com.bdixstream.app.data.model.MediaType
 import com.bdixstream.app.data.model.ThemeMode
 import com.bdixstream.app.data.remote.CircleFtpDirectLinks
 import com.bdixstream.app.data.remote.DirectLinkSource
+import com.bdixstream.app.data.repository.BdixRepository
 import com.bdixstream.app.download.BdixDownloadManager
 import com.bdixstream.app.player.PlayerActivity
 import com.bdixstream.app.ui.DisplayRefreshRateHelper
@@ -107,8 +111,8 @@ import kotlinx.serialization.json.Json
 
 /**
  * Clean 4-item bottom navigation panel:
- * 1. Home | 2. Movies | 3. TV Series | 4. Me (CircleFTP Sync + Ping, Downloads, Watch History, Watch Later, Liked, Settings, App Info & Builder Info)
- * - Top-left 3-line menu (☰): "More" drawer with live CircleFTP Direct Link browser (no Games/Software).
+ * 1. Home | 2. Movies | 3. TV Series | 4. Me (CircleFTP Sync + Ping, Downloads, Watch History, Watch Later, Liked, Settings, Check for Update, App Info & Builder Info)
+ * - Top-left 3-line menu (☰): "More" drawer with live CircleFTP Direct Link browser (no Games/Software, all groups collapsed by default).
  * - Top-right corner: Search + Cast (sync option lives exclusively in Me tab with live ping).
  */
 private sealed class BottomTab(val route: String, val label: String, val icon: ImageVector) {
@@ -179,7 +183,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val vm: MainViewModel = viewModel(
-                    factory = MainViewModel.Factory(appContainer.repository)
+                    factory = MainViewModel.Factory(appContainer.repository, appContainer.updateChecker)
                 )
                 BdixStreamAppRoot(
                     viewModel = vm,
@@ -211,6 +215,7 @@ private fun BdixStreamAppRoot(
 
     val settings by viewModel.settings.collectAsState()
     val downloads by appContainer.downloadManager.downloads.collectAsState()
+    val connectionError by viewModel.connectionError.collectAsState()
     val snackbarMessage by viewModel.snackbarMessage.collectAsState()
     val castState by appContainer.castManager.state.collectAsState()
     var showCastSheet by remember { mutableStateOf(false) }
@@ -218,11 +223,29 @@ private fun BdixStreamAppRoot(
     var pendingCastUrl by remember { mutableStateOf<String?>(null) }
     var pendingDownload by remember { mutableStateOf<PendingDownloadRequest?>(null) }
 
+    // Android 13+ notification permission so download progress bars appear in the notification shade
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Download continues regardless; granted enables live progress notification */ }
+
+    fun ensureNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     fun startUncappedDownloadNow(
         req: PendingDownloadRequest,
         treeUri: String,
         folderLabel: String
     ) {
+        ensureNotificationPermissionIfNeeded()
         appContainer.downloadManager.enqueueDownload(
             title = req.title,
             rawUrl = req.url,
@@ -334,27 +357,59 @@ private fun BdixStreamAppRoot(
         context.startActivity(intent)
     }
 
+    fun openMediaDetailOrDirectPlayer(item: MediaItemEntity) {
+        if (item.remotePostId?.startsWith(BdixRepository.DIRECT_LINK_HISTORY_PREFIX) == true) {
+            launchBuiltInPlayer(item)
+        } else {
+            navController.navigate("detail/${item.id}")
+        }
+    }
+
     fun launchDirectLinkPlayer(
         title: String,
         fileUrl: String,
+        fileName: String,
         subtitleText: String,
         subtitles: List<ExternalTrack>,
         audioTracks: List<ExternalTrack>
     ) {
         val subJson = runCatching { trackJson.encodeToString(subtitles) }.getOrDefault("[]")
         val audJson = runCatching { trackJson.encodeToString(audioTracks) }.getOrDefault("[]")
-        val intent = PlayerActivity.createIntent(
-            context = context,
-            mediaId = "",
-            title = title,
-            streamUrl = fileUrl,
-            subtitleText = subtitleText,
-            subtitleTracksJson = subJson,
-            audioTracksJson = audJson,
-            startPositionMs = 0L,
-            quality = null
-        )
-        context.startActivity(intent)
+        val inferredType = if (
+            subtitleText.contains("Series", ignoreCase = true) ||
+            subtitleText.contains("TV", ignoreCase = true) ||
+            subtitleText.contains("Show", ignoreCase = true) ||
+            Regex("S\\d{1,2}E\\d{1,3}", RegexOption.IGNORE_CASE).containsMatchIn(fileName)
+        ) {
+            MediaType.TV_SERIES
+        } else {
+            MediaType.MOVIE
+        }
+        scope.launch {
+            val historyEntry = runCatching {
+                appContainer.repository.recordDirectLinkWatchHistory(
+                    title = title,
+                    fileUrl = fileUrl,
+                    fileName = fileName,
+                    serverTag = subtitleText.substringBefore("•").trim().ifBlank { "Direct Link" },
+                    mediaType = inferredType,
+                    subtitleTracksJson = subJson,
+                    audioTracksJson = audJson
+                )
+            }.getOrNull()
+            val intent = PlayerActivity.createIntent(
+                context = context,
+                mediaId = historyEntry?.id.orEmpty(),
+                title = title,
+                streamUrl = fileUrl,
+                subtitleText = subtitleText,
+                subtitleTracksJson = subJson,
+                audioTracksJson = audJson,
+                startPositionMs = historyEntry?.lastPositionMs ?: 0L,
+                quality = historyEntry?.quality
+            )
+            context.startActivity(intent)
+        }
     }
 
     fun playDownloadedTask(task: DownloadTask) {
@@ -474,13 +529,14 @@ private fun BdixStreamAppRoot(
                         availableLanguages = availableLanguages,
                         availableGenres = availableGenres,
                         serverBanner = serverBanner,
+                        connectionError = connectionError,
                         isBusySyncing = crawlProgress != null,
                         isCastConnected = castState.connectedDevice != null,
                         onMenuClick = ::openMoreDrawer,
                         onCastClick = { openCastSheet() },
                         onSearchClick = { openSearchScreen() },
                         onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
-                        onOpenDetail = { item -> navController.navigate("detail/${item.id}") },
+                        onOpenDetail = ::openMediaDetailOrDirectPlayer,
                         onPlayNow = { item -> launchBuiltInPlayer(item) },
                         onQuickSelectLanguage = { lang ->
                             viewModel.applyQuickLanguageToSearch(lang)
@@ -515,6 +571,7 @@ private fun BdixStreamAppRoot(
                         availableGenres = genres,
                         availableYears = years,
                         serverBanner = serverBanner,
+                        connectionError = connectionError,
                         isLiveSearching = false,
                         isLoadingMore = isLoadingMore,
                         canLoadMore = hasMore,
@@ -549,6 +606,7 @@ private fun BdixStreamAppRoot(
                         availableGenres = genres,
                         availableYears = years,
                         serverBanner = serverBanner,
+                        connectionError = connectionError,
                         isLiveSearching = false,
                         isLoadingMore = isLoadingMore,
                         canLoadMore = hasMore,
@@ -571,6 +629,8 @@ private fun BdixStreamAppRoot(
                     val enrichProgress by viewModel.enrichProgress.collectAsState()
                     val crawlProgress by viewModel.crawlProgress.collectAsState()
                     val isPinging by viewModel.isPingingCircleFtp.collectAsState()
+                    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
+                    val updateCheckResult by viewModel.updateCheckResult.collectAsState()
 
                     MeScreen(
                         watchHistory = watchHistory,
@@ -580,14 +640,17 @@ private fun BdixStreamAppRoot(
                         settings = settings,
                         refreshRateInfo = refreshRateInfo,
                         serverBanner = serverBanner,
+                        connectionError = connectionError,
                         enrichProgress = enrichProgress,
                         isBusySyncing = crawlProgress != null,
                         isPinging = isPinging,
+                        isCheckingUpdate = isCheckingUpdate,
+                        updateCheckResult = updateCheckResult,
                         isCastConnected = castState.connectedDevice != null,
                         onMenuClick = ::openMoreDrawer,
                         onSearchClick = { openSearchScreen() },
                         onCastClick = { openCastSheet() },
-                        onOpenDetail = { item -> navController.navigate("detail/${item.id}") },
+                        onOpenDetail = ::openMediaDetailOrDirectPlayer,
                         onPlayNow = { item -> launchBuiltInPlayer(item) },
                         onPlayDownloadedFile = ::playDownloadedTask,
                         onCancelDownload = appContainer.downloadManager::cancelDownload,
@@ -602,6 +665,8 @@ private fun BdixStreamAppRoot(
                         onClearWatchHistory = viewModel::clearWatchHistory,
                         onPingCircleFtp = { viewModel.pingCircleFtpNow(showToast = true) },
                         onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
+                        onCheckForUpdate = viewModel::checkForUpdates,
+                        onDismissUpdateResult = viewModel::dismissUpdateResult,
                         onUpdateSettings = viewModel::updateSettings,
                         onEnrichNow = viewModel::enrichLibraryMetadata,
                         onResetCatalog = viewModel::resetAndReseedCatalog
@@ -628,6 +693,7 @@ private fun BdixStreamAppRoot(
                         availableGenres = genres,
                         availableYears = years,
                         serverBanner = serverBanner,
+                        connectionError = connectionError,
                         isLiveSearching = isLiveSearching,
                         liveSearchNote = liveSearchNote,
                         onSubmitSearch = viewModel::submitLiveSearchNow,
@@ -747,7 +813,7 @@ private fun BdixStreamAppRoot(
 /**
  * Top-left 3-line "More" navigation drawer mirroring CircleFTP's Direct Link menu
  * (Movies, TV Series, Indian TV Shows, Award Shows, WWE Wrestling, Documentary, Tutorial & Courses —
- * strictly excluding Games & Software).
+ * strictly excluding Games & Software, all groups collapsed by default).
  */
 @Composable
 private fun MoreDirectLinksDrawerSheet(
@@ -755,7 +821,7 @@ private fun MoreDirectLinksDrawerSheet(
     onClose: () -> Unit
 ) {
     val groups = remember { CircleFtpDirectLinks.DIRECT_LINK_GROUPS }
-    var expandedGroupIds by remember { mutableStateOf(setOf("group_movies", "group_series")) }
+    var expandedGroupIds by remember { mutableStateOf(emptySet<String>()) }
 
     ModalDrawerSheet(
         drawerContainerColor = BdixColors.Surface,

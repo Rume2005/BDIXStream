@@ -116,21 +116,13 @@ fun BdixTopBar(
         }
 
         if (isBrandTitle) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Stream",
-                    color = BdixColors.Crimson,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.6.sp
-                )
-                Text(
-                    text = "er",
-                    color = BdixColors.TextPrimary,
-                    fontSize = 23.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            Text(
+                text = "Streamer",
+                color = BdixColors.Crimson,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.6.sp
+            )
         } else {
             Text(
                 text = title,

@@ -96,6 +96,7 @@ fun DirectLinkBrowserScreen(
     onPlayDirectFile: (
         title: String,
         fileUrl: String,
+        fileName: String,
         subtitleText: String,
         subtitles: List<ExternalTrack>,
         audioTracks: List<ExternalTrack>
@@ -136,11 +137,14 @@ fun DirectLinkBrowserScreen(
     LaunchedEffect(currentNode.url, reloadNonce) {
         isLoading = true
         listing = runCatching {
-            repository.browseDirectLinkDirectory(currentNode.url, currentNode.fallbackUrl)
-        }.getOrElse { err ->
+            val res = repository.browseDirectLinkDirectory(currentNode.url, currentNode.fallbackUrl)
+            if (res.errorMessage != null && res.folders.isEmpty() && res.videos.isEmpty()) {
+                res.copy(errorMessage = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR)
+            } else res
+        }.getOrElse {
             DirectLinkListingResult(
                 resolvedUrl = currentNode.url,
-                errorMessage = err.message ?: "Unable to load CircleFTP folder"
+                errorMessage = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
             )
         }
         isLoading = false
@@ -401,6 +405,7 @@ fun DirectLinkBrowserScreen(
                                     onPlayDirectFile(
                                         cleanTitle,
                                         video.url,
+                                        video.name,
                                         "${source.serverTag} • ${currentNode.title}",
                                         listing?.subtitles.orEmpty(),
                                         listing?.audioTracks.orEmpty()

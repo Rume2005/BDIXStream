@@ -3,15 +3,18 @@ package com.bdixstream.app
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.DynamicColorSchemeOption
 import com.bdixstream.app.data.model.ThemeMode
+import com.bdixstream.app.data.repository.BdixRepository
 import com.bdixstream.app.download.BdixDownloadManager
 import com.bdixstream.app.player.BdixRenderersFactory
 import com.bdixstream.app.player.PlayerSeekHelper
 import com.bdixstream.app.player.SubtitleSyncRenderer
 import com.bdixstream.app.player.VolumeBoostAudioProcessor
+import com.bdixstream.app.update.AppUpdateChecker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -177,5 +180,50 @@ class PlayerAndThemeTest {
         assertEquals("Dark", ThemeMode.DARK.label)
         assertEquals(DynamicColorSchemeOption.EMERALD_PULSE, DynamicColorSchemeOption.valueOf("EMERALD_PULSE"))
         assertEquals(7, DynamicColorSchemeOption.entries.size)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun subtitlePlacementMapsLowerThroughUpperAndSlideUnlockThresholdWorks() {
+        val (lowerLine, lowerAnchor) = PlayerSeekHelper.computeSubtitleLinePlacement(0.0f)
+        assertEquals(0.94f, lowerLine, 0.001f)
+        assertEquals(Cue.ANCHOR_TYPE_END, lowerAnchor)
+
+        val (midLine, midAnchor) = PlayerSeekHelper.computeSubtitleLinePlacement(0.5f)
+        assertEquals(0.50f, midLine, 0.001f)
+        assertEquals(Cue.ANCHOR_TYPE_MIDDLE, midAnchor)
+
+        val (upperLine, upperAnchor) = PlayerSeekHelper.computeSubtitleLinePlacement(1.0f)
+        assertEquals(0.06f, upperLine, 0.001f)
+        assertEquals(Cue.ANCHOR_TYPE_START, upperAnchor)
+
+        // Slide-to-unlock threshold checks (>= 80%)
+        assertFalse(PlayerSeekHelper.isSlideUnlockComplete(0.0f))
+        assertFalse(PlayerSeekHelper.isSlideUnlockComplete(0.79f))
+        assertFalse(PlayerSeekHelper.isSlideUnlockComplete(Float.NaN))
+        assertTrue(PlayerSeekHelper.isSlideUnlockComplete(0.80f))
+        assertTrue(PlayerSeekHelper.isSlideUnlockComplete(1.0f))
+    }
+
+    @Test
+    fun appUpdateCheckerComparesSemVerAndExtractsApkUrlAndOfflineErrorMatches() {
+        assertTrue(AppUpdateChecker.compareSemVer("v1.10.0", "1.9.0") > 0)
+        assertTrue(AppUpdateChecker.compareSemVer("v2.0.0", "1.9.9") > 0)
+        assertEquals(0, AppUpdateChecker.compareSemVer("v1.9.0", "1.9.0"))
+        assertTrue(AppUpdateChecker.compareSemVer("v1.8.0", "1.9.0") < 0)
+
+        val body = """
+            ## Streamer v1.9.0
+            [Download APK](https://github.com/Rume2005/Streamer/raw/apk-releases/Streamer-v1.9.0-release.apk)
+        """.trimIndent()
+        assertEquals(
+            "https://github.com/Rume2005/Streamer/raw/apk-releases/Streamer-v1.9.0-release.apk",
+            AppUpdateChecker.extractApkUrlFromBody(body)
+        )
+
+        assertEquals(
+            "Error: Circle FTP is not your BDIX server, this app only works for Circle FTP.",
+            BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
+        )
     }
 }

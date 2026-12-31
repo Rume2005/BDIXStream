@@ -82,7 +82,8 @@ class BdixRepository(
 
     /**
      * Ensures the app runs exclusively against CircleFTP (`http://new.circleftp.net/`) and
-     * preloads the curated Movies, TV Series, and TV Shows catalog immediately on first launch.
+     * purges any legacy preloaded or non-API catalog rows so ONLY content actually available on
+     * CircleFTP's live API is shown in the catalog.
      */
     suspend fun initializeIfNeeded() = withContext(Dispatchers.IO) {
         val circleDefault = BdixServerRegistry.circleFtpServer()
@@ -104,28 +105,72 @@ class BdixRepository(
             )
         }
 
-        // Clean up any legacy Direct Link folder rows from v1.6.0 so main catalog stays fast and crash-free
-        runCatching { mediaDao.purgeDirectLinkItems() }
-
-        // Seed curated preloaded Movies, TV Series & TV Shows (plays live from http://new.circleftp.net/)
-        val existingMedia = mediaDao.getMediaByServer(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
-        if (existingMedia.isEmpty()) {
-            val preloaded = CircleFtpPreloadedCatalog.buildInitialItems()
-            mediaDao.upsertAll(preloaded)
-            refreshServerCountsFromDb(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
-        }
+        // Purge legacy preloaded & Direct Link folder catalog entries so ONLY real CircleFTP API titles show
+        runCatching { mediaDao.purgeNonApiCatalogItems() }
     }
 
     /**
      * Prevents unnecessary re-syncing every time the app opens:
-     * Returns true ONLY if CircleFTP has not synced live API titles yet or last sync was > 6 hours ago.
+     * Returns true ONLY if CircleFTP has no live API titles yet or last sync was > 6 hours ago.
      */
     suspend fun shouldAutoSyncOnLaunch(): Boolean = withContext(Dispatchers.IO) {
         val server = serverDao.getServerById(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID) ?: return@withContext true
         val liveCount = runCatching { mediaDao.countLiveApiItems() }.getOrDefault(0)
-        if (liveCount < 20) return@withContext true
+        if (liveCount < 10) return@withContext true
         val lastSynced = server.lastSyncedAt ?: return@withContext true
         (System.currentTimeMillis() - lastSynced) >= AUTO_SYNC_COOLDOWN_MS
+    }
+
+    /**
+     * Records a video played from the top-left 3-line "More" Direct Link browser directly into
+     * Watch History (with `dlhist:` marker so it appears in Watch History / Continue Watching
+     * without cluttering the live CircleFTP API catalog).
+     */
+    suspend fun recordDirectLinkWatchHistory(
+        title: String,
+        fileUrl: String,
+        fileName: String,
+        serverTag: String,
+        mediaType: MediaType,
+        subtitleTracksJson: String,
+        audioTracksJson: String
+    ): MediaItemEntity = withContext(Dispatchers.IO) {
+        val normalizedUrl = com.bdixstream.app.data.remote.BdixNetworkFactory.normalizeMediaUrl(fileUrl)
+        val itemId = com.bdixstream.app.data.parser.MediaMetadataParser.deterministicId(
+            BdixServerRegistry.CIRCLEFTP_PRIMARY_ID,
+            "dlhist",
+            normalizedUrl
+        )
+        val existing = mediaDao.getMediaById(itemId)
+        val now = System.currentTimeMillis()
+        val parsed = com.bdixstream.app.data.parser.MediaMetadataParser.parse(fileName, normalizedUrl)
+        val entity = existing?.copy(
+            title = title.ifBlank { existing.title },
+            streamUrl = normalizedUrl,
+            subtitleTracksJson = subtitleTracksJson,
+            audioTracksJson = audioTracksJson,
+            lastPlayedAt = now
+        ) ?: MediaItemEntity(
+            id = itemId,
+            serverId = BdixServerRegistry.CIRCLEFTP_PRIMARY_ID,
+            serverName = "CircleFTP • $serverTag",
+            title = title.ifBlank { parsed.cleanTitle.ifBlank { fileName } },
+            originalFileName = fileName,
+            mediaType = mediaType,
+            streamUrl = normalizedUrl,
+            folderUrl = normalizedUrl.substringBeforeLast('/', normalizedUrl) + "/",
+            remotePostId = "$DIRECT_LINK_HISTORY_PREFIX$normalizedUrl",
+            language = parsed.language.takeIf { it != "Unknown" } ?: "English",
+            genres = parsed.genres.joinToString(", ").ifBlank { "Direct Link" },
+            primaryGenre = parsed.genres.firstOrNull() ?: "Direct Link",
+            releaseYear = parsed.releaseYear,
+            quality = parsed.quality,
+            subtitleTracksJson = subtitleTracksJson,
+            audioTracksJson = audioTracksJson,
+            lastPlayedAt = now
+        )
+        mediaDao.upsert(entity)
+        entity
     }
 
     /**
@@ -145,8 +190,13 @@ class BdixRepository(
         val baseServer = serverDao.getServerById(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
             ?: BdixServerRegistry.circleFtpServer()
         val probed = scanner.probeServer(baseServer, settings.probeTimeoutMs.coerceAtLeast(3500))
-        serverDao.upsertServer(probed)
-        probed
+        val updated = if (probed.status != ServerStatus.ONLINE) {
+            probed.copy(lastError = CIRCLE_FTP_NOT_BDIX_ERROR)
+        } else {
+            probed.copy(lastError = null)
+        }
+        serverDao.upsertServer(updated)
+        updated
     }
 
     /**
@@ -183,7 +233,7 @@ class BdixRepository(
 
     /**
      * Connects directly to CircleFTP (`http://new.circleftp.net:5000/api` with `15.1.1.50:5000` failover),
-     * syncs live Movies & TV Series, and deduplicates cleanly against preloaded titles.
+     * syncs ONLY live available Movies & TV Series from the CircleFTP API.
      */
     suspend fun syncCircleFtpDirect(
         onCrawlProgress: (CrawlProgress) -> Unit = {}
@@ -200,19 +250,23 @@ class BdixRepository(
         return@withContext try {
             val synced = syncServer(targetServer, onCrawlProgress)
             val refreshed = serverDao.getServerById(targetServer.id) ?: targetServer
+            val connected = refreshed.status == ServerStatus.ONLINE || synced > 0
+            if (!connected) {
+                serverDao.updateServerSyncError(targetServer.id, CIRCLE_FTP_NOT_BDIX_ERROR)
+            }
             CircleSyncSummary(
-                server = refreshed,
-                isOnline = refreshed.status == ServerStatus.ONLINE || synced > 0,
-                syncedTitleCount = synced
+                server = if (connected) refreshed.copy(lastError = null) else refreshed.copy(status = ServerStatus.OFFLINE, lastError = CIRCLE_FTP_NOT_BDIX_ERROR),
+                isOnline = connected,
+                syncedTitleCount = synced,
+                errorMessage = if (connected) null else CIRCLE_FTP_NOT_BDIX_ERROR
             )
-        } catch (err: Exception) {
-            val msg = err.message?.take(120) ?: "Unable to sync CircleFTP"
-            serverDao.updateServerSyncError(targetServer.id, msg)
+        } catch (_: Exception) {
+            serverDao.upsertServer(targetServer.copy(status = ServerStatus.OFFLINE, latencyMs = null, lastError = CIRCLE_FTP_NOT_BDIX_ERROR))
             CircleSyncSummary(
-                server = targetServer.copy(lastError = msg),
-                isOnline = probed.status == ServerStatus.ONLINE,
+                server = targetServer.copy(status = ServerStatus.OFFLINE, latencyMs = null, lastError = CIRCLE_FTP_NOT_BDIX_ERROR),
+                isOnline = false,
                 syncedTitleCount = 0,
-                errorMessage = msg
+                errorMessage = CIRCLE_FTP_NOT_BDIX_ERROR
             )
         }
     }
@@ -507,6 +561,7 @@ class BdixRepository(
 
     suspend fun clearWatchHistory() = withContext(Dispatchers.IO) {
         mediaDao.clearWatchHistory()
+        mediaDao.clearDirectLinkHistoryItems()
     }
 
     suspend fun savePlaybackProgress(
@@ -527,13 +582,14 @@ class BdixRepository(
     }
 
     suspend fun resetAndReseedCatalog() = withContext(Dispatchers.IO) {
-        mediaDao.clearAllMedia()
-        val preloaded = CircleFtpPreloadedCatalog.buildInitialItems()
-        mediaDao.upsertAll(preloaded)
+        mediaDao.clearAllCatalogMedia()
         refreshServerCountsFromDb(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
     }
 
     companion object {
         private const val AUTO_SYNC_COOLDOWN_MS = 6L * 60L * 60L * 1000L // 6 hours
+        const val DIRECT_LINK_HISTORY_PREFIX = "dlhist:"
+        const val CIRCLE_FTP_NOT_BDIX_ERROR =
+            "Error: Circle FTP is not your BDIX server, this app only works for Circle FTP."
     }
 }
