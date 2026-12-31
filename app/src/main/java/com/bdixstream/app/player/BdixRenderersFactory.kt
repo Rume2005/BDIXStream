@@ -2,6 +2,7 @@ package com.bdixstream.app.player
 
 import android.content.Context
 import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
@@ -13,6 +14,7 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.text.TextOutput
 
 /**
  * Custom Media3 RenderersFactory engineered for Bangladesh BDIX/CircleFTP MKV & MP4 files:
@@ -21,12 +23,14 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
  *   DTS-HD, TrueHD, and FLAC decode reliably on Android 7 through Android 17.
  * - Chains a dialogue-enhanced 5.1 / 7.1 -> Stereo `ChannelMixingAudioProcessor` followed by
  *   `VolumeBoostAudioProcessor` (3.0x default loud boost with soft limiter) on `DefaultAudioSink`.
+ * - Wraps text renderers with `SubtitleSyncRenderer` for real-time subtitle sync offset adjustment.
  * - Keeps GPU hardware `MediaCodecVideoRenderer` for smooth 1080p/4K playback up to 144Hz.
  */
 @UnstableApi
 class BdixRenderersFactory(
     context: Context,
-    private val volumeBoostProcessor: VolumeBoostAudioProcessor = VolumeBoostAudioProcessor()
+    private val volumeBoostProcessor: VolumeBoostAudioProcessor = VolumeBoostAudioProcessor(),
+    private val subtitleDelayMsProvider: () -> Long = { 0L }
 ) : DefaultRenderersFactory(context) {
 
     init {
@@ -81,6 +85,20 @@ class BdixRenderersFactory(
             runCatching {
                 out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
             }
+        }
+    }
+
+    override fun buildTextRenderers(
+        context: Context,
+        output: TextOutput,
+        outputLooper: Looper,
+        extensionRendererMode: Int,
+        out: ArrayList<Renderer>
+    ) {
+        val rawTextRenderers = ArrayList<Renderer>()
+        super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, rawTextRenderers)
+        rawTextRenderers.forEach { renderer ->
+            out.add(SubtitleSyncRenderer(renderer) { subtitleDelayMsProvider() * 1_000L })
         }
     }
 

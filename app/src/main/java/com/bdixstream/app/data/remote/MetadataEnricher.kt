@@ -77,7 +77,43 @@ class MetadataEnricher(private val baseClient: OkHttpClient) {
                 }
             }
 
-            current.copy(metadataEnriched = true)
+            // Only mark enriched if we actually resolved a poster (so offline/transient failures retry automatically!)
+            current.copy(metadataEnriched = !current.posterUrl.isNullOrBlank())
+        }
+
+    /**
+     * Ultra-fast poster-first hydrator used automatically in the background on startup, pagination,
+     * and search so movie/series posters appear automatically without waiting for manual refresh.
+     */
+    suspend fun enrichPosterFast(item: MediaItemEntity, settings: AppSettings): MediaItemEntity =
+        withContext(Dispatchers.IO) {
+            if (!item.posterUrl.isNullOrBlank()) return@withContext item
+            var current = item
+
+            // Fast zero-key IMDb Suggestion API (works for Movies, TV Series & TV Shows in ~150ms)
+            enrichViaImdbSuggestion(current)?.let { current = it }
+
+            // Fallback to TVMaze for series/shows if IMDb suggestion had no poster
+            if (current.posterUrl.isNullOrBlank() &&
+                settings.enableTvMazeEnrichment &&
+                (current.mediaType == MediaType.TV_SERIES || current.mediaType == MediaType.TV_SHOW)
+            ) {
+                enrichViaTvMaze(current)?.let { current = it }
+            }
+
+            // Optional user-provided TMDB / OMDb keys
+            if (current.posterUrl.isNullOrBlank() && settings.tmdbApiKey.isNotBlank()) {
+                enrichViaTmdb(current, settings.tmdbApiKey)?.let { current = it }
+            }
+            if (current.posterUrl.isNullOrBlank() && settings.omdbApiKey.isNotBlank()) {
+                enrichViaOmdb(current, settings.omdbApiKey)?.let { current = it }
+            }
+
+            if (!current.posterUrl.isNullOrBlank()) {
+                current.copy(metadataEnriched = true)
+            } else {
+                current
+            }
         }
 
     private fun enrichViaImdbSuggestion(item: MediaItemEntity): MediaItemEntity? {

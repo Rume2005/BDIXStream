@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -82,8 +83,8 @@ private data class DirectFolderNode(
  * Mirrors CircleFTP's own Direct Link folder hierarchy on demand without clogging the main sync:
  * - Tap any folder to browse deeper (Back button steps up one folder cleanly).
  * - Tap any playable video file (.mp4, .mkv, .avi, .webm, .mov, .m4v, .ts, .flv, .m3u8) to
- *   automatically copy its direct link to clipboard AND play it inside Streamer's built-in player
- *   (with any subtitle/audio files found in the same folder attached automatically).
+ *   automatically copy its direct link to clipboard AND play it inside Streamer's built-in player.
+ * - Tap the Download button on any playable video file to download directly at uncapped speed.
  */
 @Composable
 fun DirectLinkBrowserScreen(
@@ -98,7 +99,8 @@ fun DirectLinkBrowserScreen(
         subtitleText: String,
         subtitles: List<ExternalTrack>,
         audioTracks: List<ExternalTrack>
-    ) -> Unit
+    ) -> Unit,
+    onDownloadDirectFile: (title: String, fileUrl: String, fileName: String) -> Unit
 ) {
     val context = LocalContext.current
     var folderStack by remember(source.id) {
@@ -390,12 +392,12 @@ fun DirectLinkBrowserScreen(
 
                     if (filteredVideos.isNotEmpty()) {
                         items(filteredVideos, key = { "vid_${it.url}" }) { video ->
+                            val cleanTitle = video.name.substringBeforeLast('.').ifBlank { video.name }
                             DirectLinkVideoRow(
                                 entry = video,
                                 onPlay = {
                                     // Requirement: automatically copy direct link AND play in built-in player
                                     copyLinkToClipboard(video.url, showPlayingToast = true)
-                                    val cleanTitle = video.name.substringBeforeLast('.').ifBlank { video.name }
                                     onPlayDirectFile(
                                         cleanTitle,
                                         video.url,
@@ -403,6 +405,9 @@ fun DirectLinkBrowserScreen(
                                         listing?.subtitles.orEmpty(),
                                         listing?.audioTracks.orEmpty()
                                     )
+                                },
+                                onDownload = {
+                                    onDownloadDirectFile(cleanTitle, video.url, video.name)
                                 },
                                 onCopyOnly = {
                                     copyLinkToClipboard(video.url, showPlayingToast = false)
@@ -472,6 +477,7 @@ private fun DirectLinkFolderRow(
 private fun DirectLinkVideoRow(
     entry: DirectoryEntry,
     onPlay: () -> Unit,
+    onDownload: () -> Unit,
     onCopyOnly: () -> Unit
 ) {
     val ext = entry.name.substringAfterLast('.', "").uppercase(Locale.US).ifBlank { "VIDEO" }
@@ -488,7 +494,7 @@ private fun DirectLinkVideoRow(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -546,6 +552,14 @@ private fun DirectLinkVideoRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            IconButton(onClick = onDownload) {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = "Download file",
+                    tint = BdixColors.Emerald,
+                    modifier = Modifier.size(20.dp)
+                )
             }
             IconButton(onClick = onCopyOnly) {
                 Icon(

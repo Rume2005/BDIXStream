@@ -148,5 +148,35 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val amoledPitchBlack: Boolean = false,
     val dynamicThemeEnabled: Boolean = false,
-    val dynamicColorOption: DynamicColorSchemeOption = DynamicColorSchemeOption.CRIMSON_CINEMA
+    val dynamicColorOption: DynamicColorSchemeOption = DynamicColorSchemeOption.CRIMSON_CINEMA,
+    /** Persisted SAF tree URI selected by the user for direct uncapped CircleFTP downloads */
+    val downloadTreeUri: String = "",
+    val downloadFolderLabel: String = ""
 )
+
+enum class DownloadStatus(val label: String) {
+    RESOLVING("Connecting..."),
+    DOWNLOADING("Downloading"),
+    COMPLETED("Completed"),
+    FAILED("Failed"),
+    CANCELLED("Cancelled")
+}
+
+@Immutable
+data class DownloadTask(
+    val id: String,
+    val title: String,
+    val fileName: String,
+    val sourceUrl: String,
+    val destinationLabel: String,
+    val savedUri: String? = null,
+    val status: DownloadStatus = DownloadStatus.RESOLVING,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val speedBytesPerSec: Long = 0L,
+    val errorMessage: String? = null,
+    val startedAt: Long = System.currentTimeMillis()
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}

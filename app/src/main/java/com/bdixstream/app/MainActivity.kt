@@ -1,9 +1,12 @@
 package com.bdixstream.app
 
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,7 +63,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -80,11 +82,13 @@ import androidx.navigation.navArgument
 import com.bdixstream.app.data.local.EpisodeEntity
 import com.bdixstream.app.data.local.MediaItemEntity
 import com.bdixstream.app.data.model.AppSettings
+import com.bdixstream.app.data.model.DownloadTask
 import com.bdixstream.app.data.model.ExternalTrack
 import com.bdixstream.app.data.model.MediaType
 import com.bdixstream.app.data.model.ThemeMode
 import com.bdixstream.app.data.remote.CircleFtpDirectLinks
 import com.bdixstream.app.data.remote.DirectLinkSource
+import com.bdixstream.app.download.BdixDownloadManager
 import com.bdixstream.app.player.PlayerActivity
 import com.bdixstream.app.ui.DisplayRefreshRateHelper
 import com.bdixstream.app.ui.RefreshRateInfo
@@ -103,9 +107,9 @@ import kotlinx.serialization.json.Json
 
 /**
  * Clean 4-item bottom navigation panel:
- * 1. Home | 2. Movies | 3. TV Series | 4. Me (Watch History, Watch Later, Liked Content, Settings & App Info)
+ * 1. Home | 2. Movies | 3. TV Series | 4. Me (CircleFTP Sync + Ping, Downloads, Watch History, Watch Later, Liked, Settings, App Info & Builder Info)
  * - Top-left 3-line menu (☰): "More" drawer with live CircleFTP Direct Link browser (no Games/Software).
- * - Top-right corner: Search + Cast.
+ * - Top-right corner: Search + Cast (sync option lives exclusively in Me tab with live ping).
  */
 private sealed class BottomTab(val route: String, val label: String, val icon: ImageVector) {
     data object Home : BottomTab("home", "Home", Icons.Default.Home)
@@ -113,6 +117,13 @@ private sealed class BottomTab(val route: String, val label: String, val icon: I
     data object TvSeries : BottomTab("tv_series", "TV Series", Icons.Default.Tv)
     data object Me : BottomTab("me", "Me", Icons.Default.Person)
 }
+
+private data class PendingDownloadRequest(
+    val title: String,
+    val url: String,
+    val mediaId: String? = null,
+    val suggestedFileName: String? = null
+)
 
 private const val ROUTE_SEARCH = "search"
 private const val ROUTE_DIRECT_LINK = "direct_link/{sourceId}"
@@ -198,11 +209,75 @@ private fun BdixStreamAppRoot(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val trackJson = remember { Json { ignoreUnknownKeys = true } }
 
+    val settings by viewModel.settings.collectAsState()
+    val downloads by appContainer.downloadManager.downloads.collectAsState()
     val snackbarMessage by viewModel.snackbarMessage.collectAsState()
     val castState by appContainer.castManager.state.collectAsState()
     var showCastSheet by remember { mutableStateOf(false) }
     var pendingCastTitle by remember { mutableStateOf<String?>(null) }
     var pendingCastUrl by remember { mutableStateOf<String?>(null) }
+    var pendingDownload by remember { mutableStateOf<PendingDownloadRequest?>(null) }
+
+    fun startUncappedDownloadNow(
+        req: PendingDownloadRequest,
+        treeUri: String,
+        folderLabel: String
+    ) {
+        appContainer.downloadManager.enqueueDownload(
+            title = req.title,
+            rawUrl = req.url,
+            treeUriString = treeUri,
+            destinationLabel = folderLabel,
+            mediaId = req.mediaId,
+            suggestedFileName = req.suggestedFileName
+        )
+        viewModel.showMessage("Downloading \"${req.title}\" to ${folderLabel.ifBlank { "selected folder" }} (Me → Downloads)")
+    }
+
+    // Native Android Folder Picker (Storage Access Framework) for user-selected download path
+    val downloadFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val uriStr = treeUri.toString()
+            val label = BdixDownloadManager.formatTreeUriLabel(treeUri)
+            viewModel.updateSettings {
+                it.copy(downloadTreeUri = uriStr, downloadFolderLabel = label)
+            }
+            val queued = pendingDownload
+            pendingDownload = null
+            if (queued != null) {
+                startUncappedDownloadNow(queued, uriStr, label)
+            } else {
+                viewModel.showMessage("Download folder set: $label")
+            }
+        } else {
+            pendingDownload = null
+        }
+    }
+
+    fun requestDownload(req: PendingDownloadRequest) {
+        val treeUri = settings.downloadTreeUri
+        val hasValidPermission = treeUri.isNotBlank() && runCatching {
+            context.contentResolver.persistedUriPermissions.any {
+                it.uri.toString() == treeUri && it.isWritePermission
+            }
+        }.getOrDefault(false)
+
+        if (hasValidPermission) {
+            startUncappedDownloadNow(req, treeUri, settings.downloadFolderLabel)
+        } else {
+            pendingDownload = req
+            viewModel.showMessage("Choose a folder to save downloads from CircleFTP")
+            downloadFolderPicker.launch(null)
+        }
+    }
 
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage
@@ -278,6 +353,19 @@ private fun BdixStreamAppRoot(
             audioTracksJson = audJson,
             startPositionMs = 0L,
             quality = null
+        )
+        context.startActivity(intent)
+    }
+
+    fun playDownloadedTask(task: DownloadTask) {
+        val saved = task.savedUri ?: return
+        val intent = PlayerActivity.createIntent(
+            context = context,
+            mediaId = "",
+            title = task.title,
+            streamUrl = saved,
+            subtitleText = "Downloaded • ${task.destinationLabel}",
+            startPositionMs = 0L
         )
         context.startActivity(intent)
     }
@@ -479,29 +567,40 @@ private fun BdixStreamAppRoot(
                     val watchHistory by viewModel.watchHistory.collectAsState()
                     val watchLater by viewModel.watchLater.collectAsState()
                     val likedContent by viewModel.likedContent.collectAsState()
-                    val settings by viewModel.settings.collectAsState()
                     val serverBanner by viewModel.activeServerBanner.collectAsState()
                     val enrichProgress by viewModel.enrichProgress.collectAsState()
                     val crawlProgress by viewModel.crawlProgress.collectAsState()
+                    val isPinging by viewModel.isPingingCircleFtp.collectAsState()
 
                     MeScreen(
                         watchHistory = watchHistory,
                         watchLater = watchLater,
                         likedContent = likedContent,
+                        downloads = downloads,
                         settings = settings,
                         refreshRateInfo = refreshRateInfo,
                         serverBanner = serverBanner,
                         enrichProgress = enrichProgress,
                         isBusySyncing = crawlProgress != null,
+                        isPinging = isPinging,
                         isCastConnected = castState.connectedDevice != null,
                         onMenuClick = ::openMoreDrawer,
                         onSearchClick = { openSearchScreen() },
                         onCastClick = { openCastSheet() },
                         onOpenDetail = { item -> navController.navigate("detail/${item.id}") },
                         onPlayNow = { item -> launchBuiltInPlayer(item) },
+                        onPlayDownloadedFile = ::playDownloadedTask,
+                        onCancelDownload = appContainer.downloadManager::cancelDownload,
+                        onRemoveDownload = appContainer.downloadManager::removeTask,
+                        onClearFinishedDownloads = appContainer.downloadManager::clearFinished,
+                        onPickDownloadFolder = {
+                            pendingDownload = null
+                            downloadFolderPicker.launch(null)
+                        },
                         onRemoveWatchLater = viewModel::toggleWatchLater,
                         onRemoveLiked = viewModel::toggleFavorite,
                         onClearWatchHistory = viewModel::clearWatchHistory,
+                        onPingCircleFtp = { viewModel.pingCircleFtpNow(showToast = true) },
                         onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
                         onUpdateSettings = viewModel::updateSettings,
                         onEnrichNow = viewModel::enrichLibraryMetadata,
@@ -555,7 +654,16 @@ private fun BdixStreamAppRoot(
                             isCastConnected = castState.connectedDevice != null,
                             onBack = { navController.popBackStack() },
                             onCastClick = { title, url -> openCastSheet(title, url) },
-                            onPlayDirectFile = ::launchDirectLinkPlayer
+                            onPlayDirectFile = ::launchDirectLinkPlayer,
+                            onDownloadDirectFile = { title, fileUrl, fileName ->
+                                requestDownload(
+                                    PendingDownloadRequest(
+                                        title = title,
+                                        url = fileUrl,
+                                        suggestedFileName = fileName
+                                    )
+                                )
+                            }
                         )
                     } else {
                         LaunchedEffect(Unit) { navController.popBackStack() }
@@ -586,7 +694,27 @@ private fun BdixStreamAppRoot(
                         onToggleFavorite = viewModel::toggleFavorite,
                         onToggleWatchLater = viewModel::toggleWatchLater,
                         onPlayMedia = { item -> launchBuiltInPlayer(item) },
-                        onPlayEpisode = { item, ep -> launchBuiltInPlayer(item, ep) }
+                        onPlayEpisode = { item, ep -> launchBuiltInPlayer(item, ep) },
+                        onDownloadMedia = { item ->
+                            requestDownload(
+                                PendingDownloadRequest(
+                                    title = item.title,
+                                    url = item.streamUrl,
+                                    mediaId = item.id,
+                                    suggestedFileName = item.originalFileName.takeIf { it.contains('.') }
+                                )
+                            )
+                        },
+                        onDownloadEpisode = { item, ep ->
+                            requestDownload(
+                                PendingDownloadRequest(
+                                    title = "${item.title} ${ep.episodeCode}",
+                                    url = ep.streamUrl,
+                                    mediaId = item.id,
+                                    suggestedFileName = ep.fileName.takeIf { it.contains('.') }
+                                )
+                            )
+                        }
                     )
                 }
             }

@@ -30,8 +30,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
@@ -78,13 +82,18 @@ import coil.size.Precision
 import com.bdixstream.app.BuildConfig
 import com.bdixstream.app.data.local.MediaItemEntity
 import com.bdixstream.app.data.model.AppSettings
+import com.bdixstream.app.data.model.DownloadStatus
+import com.bdixstream.app.data.model.DownloadTask
 import com.bdixstream.app.data.model.DynamicColorSchemeOption
 import com.bdixstream.app.data.model.EnrichProgress
 import com.bdixstream.app.data.model.ThemeMode
+import com.bdixstream.app.download.BdixDownloadManager
 import com.bdixstream.app.ui.RefreshRateInfo
 import com.bdixstream.app.ui.components.BdixTopBar
 import com.bdixstream.app.ui.components.GeneratedPosterPlaceholder
 import com.bdixstream.app.ui.components.ImdbRatingBadge
+import com.bdixstream.app.ui.components.StatusDot
+import com.bdixstream.app.ui.components.formatBytes
 import com.bdixstream.app.ui.theme.BdixColors
 import com.bdixstream.app.ui.viewmodel.ActiveServerBanner
 
@@ -92,38 +101,45 @@ private const val ME_VIEW_MENU = 0
 private const val ME_VIEW_HISTORY = 1
 private const val ME_VIEW_WATCH_LATER = 2
 private const val ME_VIEW_LIKED = 3
-private const val ME_VIEW_SETTINGS = 4
-private const val ME_VIEW_APP_INFO = 5
+private const val ME_VIEW_DOWNLOADS = 4
+private const val ME_VIEW_SETTINGS = 5
+private const val ME_VIEW_APP_INFO = 6
+private const val ME_VIEW_BUILDER_INFO = 7
 
 /**
  * List-organized "Me" tab hosting:
- * - Watch History (with resume progress & Clear History)
- * - Watch Later (saved Movies & TV Series)
- * - Liked Content (favorited Movies & TV Series)
- * - Settings (Refresh Rate, Theme Mode [System Default / Light / Dark], AMOLED Pitch Black,
- *   Dynamic Theme + multi-color combinations shown ONLY when Dynamic Theme is ON, Catalog & IMDb,
- *   and App Info)
- * - Quick App Info entry
+ * - CircleFTP Sync + Live Ping card (removed from top bar per user request)
+ * - Watch History, Watch Later, Liked Content, Downloads (uncapped direct CircleFTP downloads)
+ * - Settings (Refresh Rate, Theme Mode, AMOLED Pitch Black, Dynamic Theme, Download Folder,
+ *   Catalog & IMDb, App Info, and Builder Info option)
  */
 @Composable
 fun MeScreen(
     watchHistory: List<MediaItemEntity>,
     watchLater: List<MediaItemEntity>,
     likedContent: List<MediaItemEntity>,
+    downloads: List<DownloadTask>,
     settings: AppSettings,
     refreshRateInfo: RefreshRateInfo,
     serverBanner: ActiveServerBanner,
     enrichProgress: EnrichProgress?,
     isBusySyncing: Boolean,
+    isPinging: Boolean,
     isCastConnected: Boolean,
     onMenuClick: () -> Unit,
     onSearchClick: () -> Unit,
     onCastClick: () -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit,
     onPlayNow: (MediaItemEntity) -> Unit,
+    onPlayDownloadedFile: (DownloadTask) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onRemoveDownload: (String) -> Unit,
+    onClearFinishedDownloads: () -> Unit,
+    onPickDownloadFolder: () -> Unit,
     onRemoveWatchLater: (MediaItemEntity) -> Unit,
     onRemoveLiked: (MediaItemEntity) -> Unit,
     onClearWatchHistory: () -> Unit,
+    onPingCircleFtp: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onEnrichNow: () -> Unit,
@@ -132,15 +148,17 @@ fun MeScreen(
     var activeView by rememberSaveable { mutableIntStateOf(ME_VIEW_MENU) }
 
     BackHandler(enabled = activeView != ME_VIEW_MENU) {
-        activeView = ME_VIEW_MENU
+        activeView = if (activeView == ME_VIEW_BUILDER_INFO) ME_VIEW_SETTINGS else ME_VIEW_MENU
     }
 
     val topTitle = when (activeView) {
         ME_VIEW_HISTORY -> "Watch History"
         ME_VIEW_WATCH_LATER -> "Watch Later"
         ME_VIEW_LIKED -> "Liked Content"
+        ME_VIEW_DOWNLOADS -> "Downloads"
         ME_VIEW_SETTINGS -> "Settings"
         ME_VIEW_APP_INFO -> "App Info"
+        ME_VIEW_BUILDER_INFO -> "Builder Info"
         else -> "Me"
     }
 
@@ -151,12 +169,11 @@ fun MeScreen(
     ) {
         BdixTopBar(
             title = topTitle,
-            serverPillText = if (activeView == ME_VIEW_MENU) serverBanner.statusText else null,
-            isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
             onMenuClick = if (activeView == ME_VIEW_MENU) onMenuClick else null,
-            onBackClick = if (activeView != ME_VIEW_MENU) ({ activeView = ME_VIEW_MENU }) else null,
-            onServerPillClick = onRefreshCircleFtp,
+            onBackClick = if (activeView != ME_VIEW_MENU) ({
+                activeView = if (activeView == ME_VIEW_BUILDER_INFO) ME_VIEW_SETTINGS else ME_VIEW_MENU
+            }) else null,
             onSearchClick = onSearchClick,
             onCastClick = onCastClick
         )
@@ -166,11 +183,19 @@ fun MeScreen(
                 watchHistoryCount = watchHistory.size,
                 watchLaterCount = watchLater.size,
                 likedCount = likedContent.size,
+                downloadsCount = downloads.size,
+                activeDownloadsCount = downloads.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.RESOLVING },
+                serverBanner = serverBanner,
+                isBusySyncing = isBusySyncing,
+                isPinging = isPinging,
                 refreshRateInfo = refreshRateInfo,
                 settings = settings,
+                onPingCircleFtp = onPingCircleFtp,
+                onRefreshCircleFtp = onRefreshCircleFtp,
                 onOpenHistory = { activeView = ME_VIEW_HISTORY },
                 onOpenWatchLater = { activeView = ME_VIEW_WATCH_LATER },
                 onOpenLiked = { activeView = ME_VIEW_LIKED },
+                onOpenDownloads = { activeView = ME_VIEW_DOWNLOADS },
                 onOpenSettings = { activeView = ME_VIEW_SETTINGS },
                 onOpenAppInfo = { activeView = ME_VIEW_APP_INFO }
             )
@@ -194,15 +219,27 @@ fun MeScreen(
                 onRemoveLiked = onRemoveLiked
             )
 
+            ME_VIEW_DOWNLOADS -> DownloadsSection(
+                downloads = downloads,
+                downloadFolderLabel = settings.downloadFolderLabel,
+                onPickDownloadFolder = onPickDownloadFolder,
+                onPlayDownloadedFile = onPlayDownloadedFile,
+                onCancelDownload = onCancelDownload,
+                onRemoveDownload = onRemoveDownload,
+                onClearFinished = onClearFinishedDownloads
+            )
+
             ME_VIEW_SETTINGS -> MeSettingsSection(
                 settings = settings,
                 refreshRateInfo = refreshRateInfo,
                 enrichProgress = enrichProgress,
                 isBusySyncing = isBusySyncing,
+                onPickDownloadFolder = onPickDownloadFolder,
                 onRefreshCircleFtp = onRefreshCircleFtp,
                 onUpdateSettings = onUpdateSettings,
                 onEnrichNow = onEnrichNow,
-                onResetCatalog = onResetCatalog
+                onResetCatalog = onResetCatalog,
+                onOpenBuilderInfo = { activeView = ME_VIEW_BUILDER_INFO }
             )
 
             ME_VIEW_APP_INFO -> LazyColumn(
@@ -211,7 +248,17 @@ fun MeScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 item(key = "standalone_app_info") {
-                    AppInfoCard(refreshRateInfo = refreshRateInfo)
+                    AppInfoCard()
+                }
+            }
+
+            ME_VIEW_BUILDER_INFO -> LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "standalone_builder_info") {
+                    BuilderInfoCard()
                 }
             }
         }
@@ -223,19 +270,128 @@ private fun MeListMenu(
     watchHistoryCount: Int,
     watchLaterCount: Int,
     likedCount: Int,
+    downloadsCount: Int,
+    activeDownloadsCount: Int,
+    serverBanner: ActiveServerBanner,
+    isBusySyncing: Boolean,
+    isPinging: Boolean,
     refreshRateInfo: RefreshRateInfo,
     settings: AppSettings,
+    onPingCircleFtp: () -> Unit,
+    onRefreshCircleFtp: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenWatchLater: () -> Unit,
     onOpenLiked: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAppInfo: () -> Unit
 ) {
+    val srv = serverBanner.activeServer
+    val pingText = when {
+        isPinging -> "Pinging..."
+        srv?.latencyMs != null -> "${srv.latencyMs} ms"
+        serverBanner.isOnline -> "Online"
+        else -> "Offline"
+    }
+
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        // CircleFTP Sync + Live Ping Card (exclusively in Me tab!)
+        item(key = "circleftp_sync_ping_card") {
+            MeListSectionTitle("CircleFTP Server")
+            Spacer(Modifier.height(6.dp))
+            Surface(
+                color = BdixColors.Surface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(16.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            StatusDot(color = if (srv?.latencyMs != null || serverBanner.isOnline) BdixColors.Emerald else BdixColors.Amber)
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "CircleFTP",
+                                    color = BdixColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "new.circleftp.net",
+                                    color = BdixColors.TextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = BdixColors.SurfaceElevated,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.border(0.75.dp, BdixColors.SurfaceBorder, RoundedCornerShape(16.dp))
+                        ) {
+                            Text(
+                                text = "Ping: $pingText",
+                                color = if (srv?.latencyMs != null) BdixColors.Emerald else BdixColors.ImdbGold,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = onPingCircleFtp,
+                            enabled = !isPinging,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(0.9f)
+                        ) {
+                            Icon(Icons.Default.Speed, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (isPinging) "Pinging..." else "Ping",
+                                color = BdixColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Button(
+                            onClick = onRefreshCircleFtp,
+                            enabled = !isBusySyncing,
+                            colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1.3f)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (isBusySyncing) "Syncing..." else "Sync Catalog",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "library_group") {
             MeListSectionTitle("My Library")
             Spacer(Modifier.height(6.dp))
@@ -247,6 +403,21 @@ private fun MeListMenu(
                     .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(16.dp))
             ) {
                 Column {
+                    MeMenuListRow(
+                        icon = Icons.Default.Download,
+                        iconTint = BdixColors.Emerald,
+                        title = "Downloads",
+                        subtitle = if (activeDownloadsCount > 0) {
+                            "$activeDownloadsCount active uncapped download${if (activeDownloadsCount == 1) "" else "s"}"
+                        } else if (settings.downloadFolderLabel.isNotBlank()) {
+                            "Folder: ${settings.downloadFolderLabel}"
+                        } else {
+                            "Uncapped direct downloads to chosen folder"
+                        },
+                        badgeCount = downloadsCount,
+                        onClick = onOpenDownloads
+                    )
+                    HorizontalDivider(color = BdixColors.SurfaceBorder, modifier = Modifier.padding(horizontal = 16.dp))
                     MeMenuListRow(
                         icon = Icons.Default.History,
                         iconTint = BdixColors.SkyBlue,
@@ -306,7 +477,7 @@ private fun MeListMenu(
                         icon = Icons.Default.Info,
                         iconTint = BdixColors.TextSecondary,
                         title = "App Info",
-                        subtitle = "Streamer v${BuildConfig.VERSION_NAME} • Unlimited BDIX • Media3 + FFmpeg",
+                        subtitle = "v${BuildConfig.VERSION_NAME} • CircleFTP • Encoders",
                         badgeCount = null,
                         onClick = onOpenAppInfo
                     )
@@ -690,6 +861,200 @@ private fun MeEmptyStateCard(
     }
 }
 
+@Composable
+private fun DownloadsSection(
+    downloads: List<DownloadTask>,
+    downloadFolderLabel: String,
+    onPickDownloadFolder: () -> Unit,
+    onPlayDownloadedFile: (DownloadTask) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onRemoveDownload: (String) -> Unit,
+    onClearFinished: () -> Unit
+) {
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item(key = "download_folder_bar") {
+            Surface(
+                color = BdixColors.Surface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Download Folder (Uncapped Speed)", color = BdixColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = downloadFolderLabel.ifBlank { "Not selected yet — tap Choose Folder" },
+                            color = BdixColors.TextSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onPickDownloadFolder,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = if (downloadFolderLabel.isBlank()) "Choose" else "Change",
+                            color = BdixColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (downloads.isEmpty()) {
+            item(key = "downloads_empty") {
+                Surface(
+                    color = BdixColors.Surface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(28.dp)
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, tint = BdixColors.Emerald, modifier = Modifier.size(36.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("No Downloads Yet", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Tap Download on any movie, episode, or More (☰) Direct Link file to save directly at full uncapped CircleFTP speed.",
+                            color = BdixColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        } else {
+            val hasFinished = downloads.any { it.status != DownloadStatus.DOWNLOADING && it.status != DownloadStatus.RESOLVING }
+            if (hasFinished) {
+                item(key = "clear_finished_downloads") {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("${downloads.size} transfer${if (downloads.size == 1) "" else "s"}", color = BdixColors.TextSecondary, fontSize = 12.sp)
+                        TextButton(onClick = onClearFinished) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = BdixColors.CrimsonSoft, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear Finished", color = BdixColors.CrimsonSoft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            items(downloads, key = { it.id }) { task ->
+                val isActive = task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.RESOLVING
+                Surface(
+                    color = BdixColors.Surface,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = task.title,
+                                    color = BdixColors.TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = task.fileName,
+                                    color = BdixColors.TextMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isActive) {
+                                IconButton(onClick = { onCancelDownload(task.id) }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Cancel", tint = BdixColors.RoseError, modifier = Modifier.size(18.dp))
+                                }
+                            } else {
+                                if (task.status == DownloadStatus.COMPLETED && !task.savedUri.isNullOrBlank()) {
+                                    IconButton(onClick = { onPlayDownloadedFile(task) }) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = BdixColors.Emerald, modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                                IconButton(onClick = { onRemoveDownload(task.id) }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Remove", tint = BdixColors.TextMuted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        if (isActive) {
+                            if (task.totalBytes > 0L) {
+                                LinearProgressIndicator(
+                                    progress = { task.progressFraction },
+                                    color = BdixColors.Emerald,
+                                    trackColor = BdixColors.SurfaceBorder,
+                                    modifier = Modifier.fillMaxWidth().height(4.dp)
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = BdixColors.Emerald,
+                                    trackColor = BdixColors.SurfaceBorder,
+                                    modifier = Modifier.fillMaxWidth().height(4.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
+
+                        val statusDetail = when (task.status) {
+                            DownloadStatus.RESOLVING -> "Connecting to CircleFTP..."
+                            DownloadStatus.DOWNLOADING -> {
+                                val doneStr = formatBytes(task.bytesDownloaded)
+                                val totStr = if (task.totalBytes > 0L) " / ${formatBytes(task.totalBytes)}" else ""
+                                val pctStr = if (task.totalBytes > 0L) " (${(task.progressFraction * 100).toInt()}%)" else ""
+                                val spdStr = BdixDownloadManager.formatSpeed(task.speedBytesPerSec)
+                                "$spdStr • $doneStr$totStr$pctStr"
+                            }
+                            DownloadStatus.COMPLETED -> "Saved to ${task.destinationLabel} • ${formatBytes(task.bytesDownloaded)}"
+                            DownloadStatus.FAILED -> task.errorMessage ?: "Download failed"
+                            DownloadStatus.CANCELLED -> "Cancelled"
+                        }
+                        val statusColor = when (task.status) {
+                            DownloadStatus.DOWNLOADING, DownloadStatus.COMPLETED -> BdixColors.Emerald
+                            DownloadStatus.FAILED -> BdixColors.RoseError
+                            else -> BdixColors.TextSecondary
+                        }
+                        Text(
+                            text = statusDetail,
+                            color = statusColor,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MeSettingsSection(
@@ -697,10 +1062,12 @@ private fun MeSettingsSection(
     refreshRateInfo: RefreshRateInfo,
     enrichProgress: EnrichProgress?,
     isBusySyncing: Boolean,
+    onPickDownloadFolder: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onEnrichNow: () -> Unit,
-    onResetCatalog: () -> Unit
+    onResetCatalog: () -> Unit,
+    onOpenBuilderInfo: () -> Unit
 ) {
     var omdbKeyInput by remember(settings.omdbApiKey) { mutableStateOf(settings.omdbApiKey) }
     var tmdbKeyInput by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
@@ -1008,9 +1375,58 @@ private fun MeSettingsSection(
             }
         }
 
-        // 4. App Info Card inside Settings
+        // 3b. Download Folder Path (Uncapped CircleFTP Direct Downloads)
+        item(key = "download_folder_settings_card") {
+            MeSettingsCard(title = "Downloads (Uncapped Speed)", icon = Icons.Default.Download) {
+                Text(
+                    text = settings.downloadFolderLabel.ifBlank { "No folder chosen yet — you'll be prompted on first download." },
+                    color = BdixColors.TextPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onPickDownloadFolder,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (settings.downloadFolderLabel.isBlank()) "Select Download Folder" else "Change Download Folder",
+                        color = BdixColors.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // 4. App Info Card inside Settings (App Version, FTP Server, Playable Encoders)
         item(key = "app_info_card") {
-            AppInfoCard(refreshRateInfo = refreshRateInfo)
+            AppInfoCard()
+        }
+
+        // 5. Builder Info Option inside Settings
+        item(key = "builder_info_option") {
+            Surface(
+                color = BdixColors.Surface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenBuilderInfo)
+            ) {
+                MeMenuListRow(
+                    icon = Icons.Default.Code,
+                    iconTint = BdixColors.ImdbGold,
+                    title = "Builder Info",
+                    subtitle = "Developer, build architecture & repository details",
+                    badgeCount = null,
+                    onClick = onOpenBuilderInfo
+                )
+            }
         }
 
         item { Spacer(Modifier.height(16.dp)) }
@@ -1018,15 +1434,26 @@ private fun MeSettingsSection(
 }
 
 @Composable
-private fun AppInfoCard(refreshRateInfo: RefreshRateInfo) {
+private fun AppInfoCard() {
     MeSettingsCard(title = "App Info", icon = Icons.Default.Info) {
+        AppInfoRow("App Version", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
+        AppInfoRow("FTP Server", "CircleFTP (new.circleftp.net)")
+        AppInfoRow(
+            "Supported Encoders",
+            "Video: H.264 (AVC), H.265 (HEVC), VP9, AV1\nAudio: EAC3 5.1/7.1, AC3, DTS, DTS-HD, TrueHD, AAC, Opus, FLAC, MP3"
+        )
+    }
+}
+
+@Composable
+private fun BuilderInfoCard() {
+    MeSettingsCard(title = "Builder Info", icon = Icons.Default.Code) {
         AppInfoRow("App Name", "Streamer")
-        AppInfoRow("Version", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
-        AppInfoRow("Bandwidth", "Unlimited (Uncapped BDIX Line Rate)")
-        AppInfoRow("Audio & Video Engine", "Media3 ExoPlayer 1.4.1 + 16KB FFmpeg + 3x Audio Boost")
-        AppInfoRow("Display Refresh Rate", "${refreshRateInfo.activeHz} Hz (Max ${refreshRateInfo.maxSupportedHz} Hz)")
-        AppInfoRow("Media Source", "CircleFTP API + Direct Link Browser (More ☰)")
-        AppInfoRow("Device", "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}")
+        AppInfoRow("Built By", "Rume2005")
+        AppInfoRow("Repository", "github.com/Rume2005/BDIXStream")
+        AppInfoRow("Stack", "Kotlin • Jetpack Compose • Media3 ExoPlayer • 16KB FFmpeg")
+        AppInfoRow("Release Build", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
+        AppInfoRow("Device OS", "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}")
     }
 }
 

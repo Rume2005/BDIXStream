@@ -93,6 +93,9 @@ interface MediaItemDao {
     @Query("SELECT * FROM media_items WHERE metadataEnriched = 0 ORDER BY addedAt DESC LIMIT :limit")
     suspend fun getUnenrichedMedia(limit: Int): List<MediaItemEntity>
 
+    @Query("SELECT * FROM media_items WHERE posterUrl IS NULL OR posterUrl = '' ORDER BY COALESCE(imdbRating, 0.0) DESC, addedAt DESC LIMIT :limit")
+    suspend fun getMediaMissingPosters(limit: Int): List<MediaItemEntity>
+
     @Query("SELECT * FROM media_items WHERE serverId = :serverId")
     suspend fun getMediaByServer(serverId: String): List<MediaItemEntity>
 

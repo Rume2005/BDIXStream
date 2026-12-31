@@ -94,11 +94,8 @@ fun HomeScreen(
         BdixTopBar(
             title = "Streamer",
             isBrandTitle = true,
-            serverPillText = serverBanner.statusText,
-            isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
             onMenuClick = onMenuClick,
-            onServerPillClick = onRefreshCircleFtp,
             onSearchClick = onSearchClick,
             onCastClick = onCastClick
         )

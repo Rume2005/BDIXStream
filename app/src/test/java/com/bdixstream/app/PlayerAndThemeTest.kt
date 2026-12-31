@@ -7,8 +7,10 @@ import androidx.media3.common.util.UnstableApi
 import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.DynamicColorSchemeOption
 import com.bdixstream.app.data.model.ThemeMode
+import com.bdixstream.app.download.BdixDownloadManager
 import com.bdixstream.app.player.BdixRenderersFactory
 import com.bdixstream.app.player.PlayerSeekHelper
+import com.bdixstream.app.player.SubtitleSyncRenderer
 import com.bdixstream.app.player.VolumeBoostAudioProcessor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,7 +90,6 @@ class PlayerAndThemeTest {
 
     @Test
     fun forwardSeekWorksWhenDurationIsUnsetOrZeroAndClampsWhenKnown() {
-        // When duration == C.TIME_UNSET (e.g. Odyssey 2026 stream before duration header), +10s MUST advance, never reset to 0!
         assertEquals(
             70_000L,
             PlayerSeekHelper.computeTargetPositionMs(currentPositionMs = 60_000L, durationMs = C.TIME_UNSET, deltaMs = 10_000L)
@@ -97,16 +98,51 @@ class PlayerAndThemeTest {
             10_000L,
             PlayerSeekHelper.computeTargetPositionMs(currentPositionMs = 0L, durationMs = 0L, deltaMs = 10_000L)
         )
-        // Rewind clamps cleanly at 0ms
         assertEquals(
             0L,
             PlayerSeekHelper.computeTargetPositionMs(currentPositionMs = 4_000L, durationMs = C.TIME_UNSET, deltaMs = -10_000L)
         )
-        // When duration is known, forward seek clamps at duration
         assertEquals(
             120_000L,
             PlayerSeekHelper.computeTargetPositionMs(currentPositionMs = 115_000L, durationMs = 120_000L, deltaMs = 10_000L)
         )
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun subtitleSyncAndZoomAndSpeedRangesMatchRequirements() {
+        // Subtitle sync: +1s delay passes (positionUs - 1s) so subtitles show 1s later
+        assertEquals(9_000_000L, SubtitleSyncRenderer.computeAdjustedPositionUs(10_000_000L, 1_000_000L))
+        // Subtitle sync: -1.5s advance passes (positionUs + 1.5s) so subtitles show 1.5s earlier
+        assertEquals(11_500_000L, SubtitleSyncRenderer.computeAdjustedPositionUs(10_000_000L, -1_500_000L))
+        // Never goes negative
+        assertEquals(0L, SubtitleSyncRenderer.computeAdjustedPositionUs(500_000L, 2_000_000L))
+
+        // Two-finger zoom strictly bounded to 50% (0.5f) .. 500% (5.0f)
+        assertEquals(0.5f, PlayerSeekHelper.clampZoomScale(0.1f), 0.0001f)
+        assertEquals(2.5f, PlayerSeekHelper.clampZoomScale(2.5f), 0.0001f)
+        assertEquals(5.0f, PlayerSeekHelper.clampZoomScale(8.0f), 0.0001f)
+
+        // Speed presets span 0.5x to 2.0x
+        assertEquals(0.5f, PlayerSeekHelper.PLAYBACK_SPEEDS.first(), 0.0001f)
+        assertEquals(2.0f, PlayerSeekHelper.PLAYBACK_SPEEDS.last(), 0.0001f)
+        assertTrue(1.0f in PlayerSeekHelper.PLAYBACK_SPEEDS)
+    }
+
+    @Test
+    fun downloadManagerSanitizesNamesInfersMimeAndFormatsSpeed() {
+        assertEquals(
+            "The_Odyssey_2026.mkv",
+            BdixDownloadManager.sanitizeFileName("The:Odyssey/2026.mkv")
+        )
+        assertEquals(
+            "Interstellar 1080p.mkv",
+            BdixDownloadManager.inferFileName("Interstellar", "http://ftp4.circleftp.net/FILE/Interstellar%201080p.mkv")
+        )
+        assertEquals("video/x-matroska", BdixDownloadManager.inferMimeType("Movie.mkv"))
+        assertEquals("video/mp4", BdixDownloadManager.inferMimeType("Movie.mp4"))
+        assertEquals("45.0 MB/s", BdixDownloadManager.formatSpeed(45L * 1024L * 1024L))
+        assertEquals("512 KB/s", BdixDownloadManager.formatSpeed(512L * 1024L))
     }
 
     @Test
@@ -133,6 +169,8 @@ class PlayerAndThemeTest {
         assertFalse(defaults.dynamicThemeEnabled)
         assertEquals(DynamicColorSchemeOption.CRIMSON_CINEMA, defaults.dynamicColorOption)
         assertEquals(0, defaults.preferredRefreshRateHz)
+        assertEquals("", defaults.downloadTreeUri)
+        assertEquals("", defaults.downloadFolderLabel)
 
         assertEquals("System Default", ThemeMode.SYSTEM.label)
         assertEquals("Light", ThemeMode.LIGHT.label)

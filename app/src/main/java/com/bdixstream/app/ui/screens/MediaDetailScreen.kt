@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
@@ -84,7 +85,9 @@ fun MediaDetailScreen(
     onToggleFavorite: (MediaItemEntity) -> Unit,
     onToggleWatchLater: (MediaItemEntity) -> Unit,
     onPlayMedia: (MediaItemEntity) -> Unit,
-    onPlayEpisode: (MediaItemEntity, EpisodeEntity) -> Unit
+    onPlayEpisode: (MediaItemEntity, EpisodeEntity) -> Unit,
+    onDownloadMedia: (MediaItemEntity) -> Unit,
+    onDownloadEpisode: (MediaItemEntity, EpisodeEntity) -> Unit
 ) {
     if (media == null) {
         Box(
@@ -368,7 +371,7 @@ fun MediaDetailScreen(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Button(
@@ -383,35 +386,61 @@ fun MediaDetailScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .weight(1.35f)
+                            .weight(1.3f)
                             .height(48.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(primaryCta, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(primaryCta, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
                     }
 
                     OutlinedButton(
-                        onClick = { onToggleWatchLater(media) },
+                        onClick = {
+                            if (isEpisodic && targetEpisode != null) {
+                                onDownloadEpisode(media, targetEpisode)
+                            } else {
+                                onDownloadMedia(media)
+                            }
+                        },
+                        enabled = !isLoadingDetail || media.mediaType == MediaType.MOVIE,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.0f)
                             .height(48.dp)
                     ) {
                         Icon(
-                            imageVector = if (media.isWatchLater) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                            contentDescription = null,
-                            tint = if (media.isWatchLater) BdixColors.ImdbGold else BdixColors.TextPrimary,
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Download",
+                            tint = BdixColors.Emerald,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
-                            text = if (media.isWatchLater) "Saved" else "Watch Later",
-                            color = if (media.isWatchLater) BdixColors.ImdbGold else BdixColors.TextPrimary,
+                            text = "Download",
+                            color = BdixColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.sp,
                             maxLines = 1
                         )
+                    }
+
+                    Surface(
+                        color = BdixColors.SurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onToggleWatchLater(media) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (media.isWatchLater) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (media.isWatchLater) "Saved to Watch Later" else "Watch Later",
+                                tint = if (media.isWatchLater) BdixColors.ImdbGold else BdixColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
 
@@ -472,7 +501,8 @@ fun MediaDetailScreen(
             items(seasonEpisodes, key = { it.id }, contentType = { "episode" }) { ep ->
                 EpisodeRowItem(
                     episode = ep,
-                    onPlay = { onPlayEpisode(media, ep) }
+                    onPlay = { onPlayEpisode(media, ep) },
+                    onDownload = { onDownloadEpisode(media, ep) }
                 )
             }
         }
@@ -482,7 +512,8 @@ fun MediaDetailScreen(
 @Composable
 private fun EpisodeRowItem(
     episode: EpisodeEntity,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    onDownload: () -> Unit
 ) {
     Surface(
         color = BdixColors.Surface,
@@ -493,7 +524,7 @@ private fun EpisodeRowItem(
             .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
             .clickable(onClick = onPlay)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     color = BdixColors.Crimson.copy(alpha = 0.2f),
@@ -535,6 +566,14 @@ private fun EpisodeRowItem(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                IconButton(onClick = onDownload) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = "Download Episode",
+                        tint = BdixColors.Emerald,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             if (episode.progressFraction > 0.01f) {
@@ -545,6 +584,7 @@ private fun EpisodeRowItem(
                     trackColor = BdixColors.SurfaceBorder,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(end = 6.dp)
                         .height(3.dp)
                 )
             }

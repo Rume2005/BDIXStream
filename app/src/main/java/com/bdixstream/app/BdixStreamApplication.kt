@@ -13,8 +13,10 @@ import com.bdixstream.app.data.local.SettingsStore
 import com.bdixstream.app.data.remote.BdixMediaCrawler
 import com.bdixstream.app.data.remote.BdixNetworkFactory
 import com.bdixstream.app.data.remote.BdixServerScanner
+import com.bdixstream.app.data.remote.CircleFtpApi
 import com.bdixstream.app.data.remote.MetadataEnricher
 import com.bdixstream.app.data.repository.BdixRepository
+import com.bdixstream.app.download.BdixDownloadManager
 import com.bdixstream.app.player.FtpLocalHttpProxy
 import okhttp3.OkHttpClient
 
@@ -38,6 +40,13 @@ class AppContainer(context: Context) {
         crawler = crawler,
         enricher = enricher
     )
+
+    val downloadManager: BdixDownloadManager = BdixDownloadManager(
+        context = context.applicationContext,
+        streamingClient = streamingHttpClient,
+        repository = repository,
+        ftpProxy = ftpProxy
+    )
 }
 
 class BdixStreamApplication : Application(), ImageLoaderFactory {
@@ -50,18 +59,41 @@ class BdixStreamApplication : Application(), ImageLoaderFactory {
     }
 
     /**
-     * Low-RAM Coil ImageLoader:
-     * - Caps in-memory decoded bitmaps to 12% of available app heap.
-     * - Uses RGB_565 (half the memory of ARGB_8888) for opaque movie/series posters.
-     * - Disk-caches thumbnails up to 40 MB using our BDIX-compatible OkHttpClient.
+     * Automatic & low-RAM Coil ImageLoader:
+     * - Transparently fails over CircleFTP poster URLs (`new.circleftp.net` <-> `15.1.1.50`).
+     * - Caps in-memory decoded bitmaps to 12% of available app heap using RGB_565.
+     * - Disk-caches posters up to 60 MB for instant repeat loading.
      */
     override fun newImageLoader(): ImageLoader {
+        val posterClient = container.apiHttpClient.newBuilder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val urlStr = req.url.toString()
+                val altUrl = CircleFtpApi.alternateApiUrl(urlStr) ?: CircleFtpApi.toDirectIpUrl(urlStr)
+                try {
+                    val resp = chain.proceed(req)
+                    if (!resp.isSuccessful && altUrl != null) {
+                        resp.close()
+                        chain.proceed(req.newBuilder().url(altUrl).build())
+                    } else {
+                        resp
+                    }
+                } catch (err: Exception) {
+                    if (altUrl != null) {
+                        chain.proceed(req.newBuilder().url(altUrl).build())
+                    } else {
+                        throw err
+                    }
+                }
+            }
+            .build()
+
         return ImageLoader.Builder(this)
-            .okHttpClient(container.apiHttpClient)
+            .okHttpClient(posterClient)
             .bitmapConfig(Bitmap.Config.RGB_565)
             .allowRgb565(true)
             .allowHardware(true)
-            .crossfade(false)
+            .crossfade(true)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.12)
@@ -70,7 +102,7 @@ class BdixStreamApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("poster_cache"))
-                    .maxSizeBytes(40L * 1024L * 1024L)
+                    .maxSizeBytes(60L * 1024L * 1024L)
                     .build()
             }
             .build()

@@ -34,6 +34,8 @@ class SettingsStore(private val context: Context) {
         val AMOLED_PITCH_BLACK = booleanPreferencesKey("amoled_pitch_black")
         val DYNAMIC_THEME_ENABLED = booleanPreferencesKey("dynamic_theme_enabled")
         val DYNAMIC_COLOR_OPTION = stringPreferencesKey("dynamic_color_option")
+        val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
+        val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -58,7 +60,9 @@ class SettingsStore(private val context: Context) {
             themeMode = themeMode,
             amoledPitchBlack = prefs[Keys.AMOLED_PITCH_BLACK] ?: false,
             dynamicThemeEnabled = prefs[Keys.DYNAMIC_THEME_ENABLED] ?: false,
-            dynamicColorOption = dynamicColor
+            dynamicColorOption = dynamicColor,
+            downloadTreeUri = prefs[Keys.DOWNLOAD_TREE_URI] ?: "",
+            downloadFolderLabel = prefs[Keys.DOWNLOAD_FOLDER_LABEL] ?: ""
         )
     }
 
@@ -82,6 +86,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.AMOLED_PITCH_BLACK] = updated.amoledPitchBlack
             prefs[Keys.DYNAMIC_THEME_ENABLED] = updated.dynamicThemeEnabled
             prefs[Keys.DYNAMIC_COLOR_OPTION] = updated.dynamicColorOption.name
+            prefs[Keys.DOWNLOAD_TREE_URI] = updated.downloadTreeUri
+            prefs[Keys.DOWNLOAD_FOLDER_LABEL] = updated.downloadFolderLabel
         }
     }
 }

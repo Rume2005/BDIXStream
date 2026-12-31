@@ -137,6 +137,51 @@ class BdixRepository(
     ): DirectLinkListingResult = crawler.browseDirectLinkDirectory(url, fallbackUrl)
 
     /**
+     * Lightweight real-time CircleFTP ping check (measures ms latency without full sync).
+     * Shown inside the Me tab alongside manual Sync.
+     */
+    suspend fun pingCircleFtp(): BdixServerEntity = withContext(Dispatchers.IO) {
+        val settings = settingsStore.getSettings()
+        val baseServer = serverDao.getServerById(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
+            ?: BdixServerRegistry.circleFtpServer()
+        val probed = scanner.probeServer(baseServer, settings.probeTimeoutMs.coerceAtLeast(3500))
+        serverDao.upsertServer(probed)
+        probed
+    }
+
+    /**
+     * Automatically loads missing posters in smooth background batches without triggering UI stutter.
+     */
+    suspend fun hydrateMissingPosters(limit: Int = 48): Int = withContext(Dispatchers.IO) {
+        val settings = settingsStore.getSettings()
+        if (!settings.enableTvMazeEnrichment && settings.omdbApiKey.isBlank() && settings.tmdbApiKey.isBlank()) {
+            return@withContext 0
+        }
+        val missing = mediaDao.getMediaMissingPosters(limit)
+        if (missing.isEmpty()) return@withContext 0
+
+        val sem = Semaphore(6)
+        var hydratedCount = 0
+        missing.chunked(12).forEach { batch ->
+            val updatedBatch = coroutineScope {
+                batch.map { item ->
+                    async {
+                        sem.withPermit {
+                            val updated = runCatching { enricher.enrichPosterFast(item, settings) }.getOrDefault(item)
+                            if (!updated.posterUrl.isNullOrBlank() && updated.posterUrl != item.posterUrl) updated else null
+                        }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (updatedBatch.isNotEmpty()) {
+                mediaDao.upsertAll(updatedBatch)
+                hydratedCount += updatedBatch.size
+            }
+        }
+        hydratedCount
+    }
+
+    /**
      * Connects directly to CircleFTP (`http://new.circleftp.net:5000/api` with `15.1.1.50:5000` failover),
      * syncs live Movies & TV Series, and deduplicates cleanly against preloaded titles.
      */

@@ -235,10 +235,14 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     private val _isLoadingDetail = MutableStateFlow(false)
     val isLoadingDetail: StateFlow<Boolean> = _isLoadingDetail.asStateFlow()
 
+    private val _isPingingCircleFtp = MutableStateFlow(false)
+    val isPingingCircleFtp: StateFlow<Boolean> = _isPingingCircleFtp.asStateFlow()
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     private var liveSearchJob: Job? = null
+    private var posterHydrationJob: Job? = null
 
     val activeServerBanner: StateFlow<ActiveServerBanner> = combine(
         servers,
@@ -267,6 +271,10 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     init {
         viewModelScope.launch {
             repository.initializeIfNeeded()
+            // Automatically load missing posters in the background immediately on startup
+            triggerAutoPosterHydration(limit = 60)
+            // Fast lightweight ping so Me tab shows fresh live latency without forcing a full sync
+            launch { runCatching { repository.pingCircleFtp() } }
             // Only auto-sync on startup if not yet synced or cooldown (>6h) expired — instant app open!
             if (repository.shouldAutoSyncOnLaunch()) {
                 syncCircleFtp(silent = true)
@@ -290,9 +298,37 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         _snackbarMessage.value = null
     }
 
+    fun showMessage(message: String) {
+        _snackbarMessage.value = message
+    }
+
     fun refreshNetworkDiagnostics() {
         viewModelScope.launch {
             _networkDiagnostics.value = repository.fetchNetworkDiagnostics()
+        }
+    }
+
+    fun pingCircleFtpNow(showToast: Boolean = true) {
+        if (_isPingingCircleFtp.value) return
+        viewModelScope.launch {
+            _isPingingCircleFtp.value = true
+            val result = runCatching { repository.pingCircleFtp() }.getOrNull()
+            _isPingingCircleFtp.value = false
+            if (showToast && result != null) {
+                val ms = result.latencyMs?.let { "${it} ms" } ?: "Unreachable"
+                _snackbarMessage.value = if (result.status == ServerStatus.ONLINE) {
+                    "CircleFTP online • Ping $ms"
+                } else {
+                    "CircleFTP unreachable — check BDIX Wi-Fi"
+                }
+            }
+        }
+    }
+
+    private fun triggerAutoPosterHydration(limit: Int = 48) {
+        if (posterHydrationJob?.isActive == true) return
+        posterHydrationJob = viewModelScope.launch {
+            runCatching { repository.hydrateMissingPosters(limit = limit) }
         }
     }
 
@@ -314,8 +350,8 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
                     val ms = summary.server.latencyMs?.let { " (${it}ms)" }.orEmpty()
                     _snackbarMessage.value = "CircleFTP synced$ms • ${summary.syncedTitleCount} live titles"
                 }
-                // Silently enrich newly discovered CircleFTP items with IMDb ratings/posters/synopses
-                launch { runCatching { repository.enrichUnenrichedMedia(limit = 40) } }
+                // Automatically fetch posters for newly synced items
+                triggerAutoPosterHydration(limit = 60)
             } else if (!silent) {
                 _snackbarMessage.value = summary.errorMessage
                     ?: "Using preloaded catalog. Connect to CircleFTP BDIX Wi-Fi to load live titles."
@@ -334,6 +370,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             nextMoviePage = pageToFetch + 1
             _hasMoreMovies.value = hasMore || added > 0
             _isLoadingMoreMovies.value = false
+            if (added > 0) triggerAutoPosterHydration(limit = 36)
         }
     }
 
@@ -348,6 +385,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
             nextSeriesPage = pageToFetch + 1
             _hasMoreSeries.value = hasMore || added > 0
             _isLoadingMoreSeries.value = false
+            if (added > 0) triggerAutoPosterHydration(limit = 36)
         }
     }
 
@@ -398,7 +436,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         }
     }
 
-    // ---- Tab-Scoped Filter Modifiers + Real-Time CircleFTP & Direct Link Search ----
+    // ---- Tab-Scoped Filter Modifiers + Real-Time CircleFTP Search ----
 
     fun updateMoviesFilter(transform: (LibraryFilter) -> LibraryFilter) {
         _moviesFilter.update { transform(it).copy(mediaType = MediaType.MOVIE) }
@@ -436,6 +474,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
                 _liveSearchNote.value = "Searching CircleFTP for \"$trimmed\"..."
                 val liveHits = repository.searchLiveOnCircleFtp(trimmed)
                 _liveSearchNote.value = if (liveHits.isNotEmpty()) {
+                    triggerAutoPosterHydration(limit = 24)
                     "Found ${liveHits.size} live title${if (liveHits.size == 1) "" else "s"} on CircleFTP"
                 } else {
                     "No API match • Try More (☰) Direct Links"

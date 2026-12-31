@@ -141,12 +141,9 @@ fun CatalogGridScreen(
     ) {
         BdixTopBar(
             title = screenTitle,
-            serverPillText = serverBanner.statusText,
-            isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
             onMenuClick = onMenuClick,
             onBackClick = onBackClick,
-            onServerPillClick = onRefreshCircleFtp,
             onSearchClick = onSearchClick,
             onCastClick = onCastClick
         )
