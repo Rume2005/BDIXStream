@@ -110,6 +110,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -152,7 +154,7 @@ class PlayerActivity : ComponentActivity() {
         }
         mediaId = intent.getStringExtra(EXTRA_MEDIA_ID).orEmpty()
         currentEpisodeId = intent.getStringExtra(EXTRA_EPISODE_ID)
-        val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: "BDIX Stream"
+        val initialTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Streamer"
         val initialSubtitleText = intent.getStringExtra(EXTRA_SUBTITLE_TEXT).orEmpty()
         val initialStreamUrl = intent.getStringExtra(EXTRA_STREAM_URL).orEmpty()
         val initialSubTracksJson = intent.getStringExtra(EXTRA_SUBTITLE_TRACKS_JSON) ?: "[]"
@@ -160,11 +162,17 @@ class PlayerActivity : ComponentActivity() {
         val initialPositionMs = intent.getLongExtra(EXTRA_START_POSITION_MS, 0L)
         val qualityBadge = intent.getStringExtra(EXTRA_QUALITY).orEmpty()
 
+        // Uncapped gigabit bandwidth meter so Media3 never throttles bitrate or adaptive tracks on BDIX
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(this)
+            .setInitialBitrateEstimate(1_000_000_000L)
+            .build()
+
         val initialSubTracks = runCatching { trackJson.decodeFromString<List<ExternalTrack>>(initialSubTracksJson) }.getOrDefault(emptyList())
         val initialAudioTracks = runCatching { trackJson.decodeFromString<List<ExternalTrack>>(initialAudioTracksJson) }.getOrDefault(emptyList())
 
         val httpFactory = OkHttpDataSource.Factory(appContainer.streamingHttpClient)
             .setUserAgent(BdixNetworkFactory.USER_AGENT)
+            .setTransferListener(bandwidthMeter)
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
         val extractorsFactory = DefaultExtractorsFactory()
@@ -175,11 +183,19 @@ class PlayerActivity : ComponentActivity() {
         // FFmpeg software audio decoder (EAC3 5.1 / E-AC-3 JOC / AC3 / DTS / TrueHD) + 5.1->Stereo downmix
         val renderersFactory = BdixRenderersFactory(this)
 
-        // Low-RAM bounded load control (16 MB buffer cap)
+        // Uncapped bandwidth load control: ZERO byte ceiling (C.LENGTH_UNSET), 256 KB allocator chunks,
+        // fast 1s startup, and up to 120s read-ahead buffer at full BDIX line speed
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
-            .setTargetBufferBytes(16 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setAllocator(DefaultAllocator(true, 256 * 1024))
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 120_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+            )
+            .setTargetBufferBytes(C.LENGTH_UNSET)
+            .setBackBuffer(15_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         val audioAttributes = AudioAttributes.Builder()
@@ -187,10 +203,12 @@ class PlayerActivity : ComponentActivity() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        // Allow multi-channel EAC3 5.1 / E-AC-3 JOC / AC3 / DTS tracks to always be selected
-        // and decoded via FFmpeg + downmixed cleanly to Stereo
+        // Uncapped bitrate + allow multi-channel EAC3 5.1 / E-AC-3 JOC / AC3 / DTS tracks
         val trackSelector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setMaxAudioBitrate(Int.MAX_VALUE)
+                .setForceHighestSupportedBitrate(true)
                 .setExceedAudioConstraintsIfNecessary(true)
                 .setExceedRendererCapabilitiesIfNecessary(true)
                 .setAllowAudioMixedChannelCountAdaptiveness(true)
@@ -200,6 +218,7 @@ class PlayerActivity : ComponentActivity() {
 
         val player = ExoPlayer.Builder(this, renderersFactory)
             .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
@@ -423,7 +442,7 @@ class PlayerActivity : ComponentActivity() {
                 },
                 onCopyUrl = {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("BDIX Stream URL", resolvedPlayableUrl))
+                    cm.setPrimaryClip(ClipData.newPlainText("Streamer URL", resolvedPlayableUrl))
                     Toast.makeText(this, "Copied stream URL", Toast.LENGTH_SHORT).show()
                 },
                 onNextEpisode = { ep ->
@@ -812,7 +831,7 @@ private fun BdixCinemaPlayerScreen(
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp)
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(20.dp)) {
-                    Text("Unable to Connect to BDIX Stream", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("Unable to Connect to Stream", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Spacer(Modifier.height(6.dp))
                     Text(displayError, color = Color(0xFFB0B8C8), fontSize = 12.sp)
                     Spacer(Modifier.height(14.dp))

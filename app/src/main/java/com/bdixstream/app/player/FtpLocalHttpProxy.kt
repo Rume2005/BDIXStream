@@ -39,7 +39,7 @@ class FtpLocalHttpProxy {
         serverSocket = socket
         running = true
         acceptExecutor = Executors.newSingleThreadExecutor()
-        workerExecutor = Executors.newFixedThreadPool(4)
+        workerExecutor = Executors.newCachedThreadPool()
 
         acceptExecutor?.submit {
             while (running && !socket.isClosed) {
@@ -77,7 +77,10 @@ class FtpLocalHttpProxy {
 
     private fun handleClient(socket: Socket) {
         socket.use { client ->
-            client.soTimeout = 20_000
+            client.soTimeout = 0
+            runCatching { client.sendBufferSize = 1024 * 1024 }
+            runCatching { client.receiveBufferSize = 256 * 1024 }
+            runCatching { client.tcpNoDelay = true }
             val reader = BufferedReader(InputStreamReader(client.getInputStream()))
             val requestLine = reader.readLine() ?: return
             val parts = requestLine.split(" ")
@@ -122,13 +125,15 @@ class FtpLocalHttpProxy {
         val user = userInfo?.substringBefore(":")?.let { URLDecoder.decode(it, "UTF-8") }
             ?.takeIf { it.isNotBlank() } ?: "anonymous"
         val pass = userInfo?.substringAfter(":", "")?.let { URLDecoder.decode(it, "UTF-8") }
-            ?: "bdixstream@local"
+            ?: "streamer@local"
         val remotePath = URLDecoder.decode(uri.rawPath ?: "/", "UTF-8")
 
         val ftp = FTPClient()
         try {
-            ftp.connectTimeout = 8000
-            ftp.defaultTimeout = 15000
+            ftp.connectTimeout = 10_000
+            ftp.defaultTimeout = 30_000
+            ftp.bufferSize = 512 * 1024
+            ftp.setReceiveBufferSize(1024 * 1024)
             ftp.controlEncoding = "UTF-8"
             // Critical for NAT'd Bangladesh BDIX FTP servers whose PASV response differs from public/ISP IP
             ftp.isRemoteVerificationEnabled = false
@@ -185,7 +190,7 @@ class FtpLocalHttpProxy {
             }
             val input = ftp.retrieveFileStream(remotePath) ?: return
             input.use { stream ->
-                val buffer = ByteArray(32 * 1024)
+                val buffer = ByteArray(256 * 1024)
                 var remaining = if (isPartial && endByte >= startByte) endByte - startByte + 1 else Long.MAX_VALUE
                 while (remaining > 0) {
                     val toRead = minOf(buffer.size.toLong(), remaining).toInt()

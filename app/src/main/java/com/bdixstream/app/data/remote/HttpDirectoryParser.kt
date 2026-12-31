@@ -46,7 +46,8 @@ object HttpDirectoryParser {
         "_h5ai", "cgi-bin", "assets", "static", "css", "js", "fonts", "images", "img",
         "icons", "wp-content", "wp-includes", "wp-admin", "thumbnails", "thumbs", "sample",
         "samples", "extras", "featurettes", "trailers", "software", "games", "pc games",
-        "android", "apps", "ebooks", "music", "mp3", "songs", "tutorial", "tutorials"
+        "games - pc", "games - pc 2", "games - pc 3", "pc game backup", "consoles game",
+        "console games", "android apps & games", "android", "apps", "ebooks", "music", "mp3", "songs"
     )
 
     private val IMDB_REGEX = Regex("""(?i)imdb[:\s]*([0-9]\.[0-9])""")

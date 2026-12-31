@@ -15,6 +15,8 @@ object LibraryQueryEngine {
         filter: LibraryFilter
     ): List<MediaItemEntity> {
         val query = filter.query.trim().lowercase()
+        val normalizedQuery = normalizeSearch(query)
+        val queryTokens = normalizedQuery.split(" ").filter { it.isNotEmpty() }
 
         val filtered = items.asSequence()
             .filter { item ->
@@ -67,15 +69,21 @@ object LibraryQueryEngine {
                 !filter.favoritesOnly || item.isFavorite
             }
             .filter { item ->
-                // 8. Instant search across title, genres, language, year, and server name
+                // 8. Instant search across title, original folder/file name, genres, language, year, and server name
                 if (query.isEmpty()) true
                 else {
-                    item.title.lowercase().contains(query) ||
+                    val directMatch = item.title.lowercase().contains(query) ||
+                        item.originalFileName.lowercase().contains(query) ||
                         item.genres.lowercase().contains(query) ||
                         item.language.lowercase().contains(query) ||
                         item.serverName.lowercase().contains(query) ||
                         (item.releaseYear?.toString()?.contains(query) == true) ||
                         (item.imdbId?.lowercase()?.contains(query) == true)
+                    if (directMatch) true
+                    else if (queryTokens.isNotEmpty()) {
+                        val hay = normalizeSearch("${item.title} ${item.originalFileName} ${item.genres} ${item.language} ${item.releaseYear ?: ""}")
+                        queryTokens.all { tok -> hay.contains(tok) }
+                    } else false
                 }
             }
             .toList()
@@ -149,4 +157,9 @@ object LibraryQueryEngine {
         items.mapNotNull { it.releaseYear }
             .distinct()
             .sortedDescending()
+
+    private val NON_ALNUM_REGEX = Regex("""[^a-z0-9]+""")
+
+    private fun normalizeSearch(text: String): String =
+        NON_ALNUM_REGEX.replace(text.lowercase(), " ").trim()
 }

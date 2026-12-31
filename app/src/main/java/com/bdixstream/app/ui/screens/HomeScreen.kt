@@ -91,7 +91,7 @@ fun HomeScreen(
             .background(BdixColors.Background)
     ) {
         BdixTopBar(
-            title = "BDIXStream",
+            title = "Streamer",
             isBrandTitle = true,
             serverPillText = serverBanner.statusText,
             isServerOnline = serverBanner.isOnline,

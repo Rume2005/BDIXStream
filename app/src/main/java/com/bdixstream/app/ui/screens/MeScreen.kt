@@ -2,6 +2,7 @@ package com.bdixstream.app.ui.screens
 
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,10 +26,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
@@ -85,19 +88,28 @@ import com.bdixstream.app.ui.components.ImdbRatingBadge
 import com.bdixstream.app.ui.theme.BdixColors
 import com.bdixstream.app.ui.viewmodel.ActiveServerBanner
 
+private const val ME_VIEW_MENU = 0
+private const val ME_VIEW_HISTORY = 1
+private const val ME_VIEW_WATCH_LATER = 2
+private const val ME_VIEW_LIKED = 3
+private const val ME_VIEW_SETTINGS = 4
+private const val ME_VIEW_APP_INFO = 5
+
 /**
- * Dedicated "Me" tab hosting:
- * 1. Watch History (with resume progress & clear history)
- * 2. Watch Later (saved Movies & TV Series with quick remove)
- * 3. Settings (Refresh Rate selector, Theme Mode [System / Light / Dark], AMOLED Pitch Black,
- *    Dynamic Theme + multi-color combinations shown ONLY when Dynamic Theme is ON, CircleFTP sync,
- *    IMDb enrichment, and App Info!)
+ * List-organized "Me" tab hosting:
+ * - Watch History (with resume progress & Clear History)
+ * - Watch Later (saved Movies & TV Series)
+ * - Liked Content (favorited Movies & TV Series)
+ * - Settings (Refresh Rate, Theme Mode [System Default / Light / Dark], AMOLED Pitch Black,
+ *   Dynamic Theme + multi-color combinations shown ONLY when Dynamic Theme is ON, Catalog & IMDb,
+ *   and App Info)
+ * - Quick App Info entry
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MeScreen(
     watchHistory: List<MediaItemEntity>,
     watchLater: List<MediaItemEntity>,
+    likedContent: List<MediaItemEntity>,
     settings: AppSettings,
     refreshRateInfo: RefreshRateInfo,
     serverBanner: ActiveServerBanner,
@@ -109,14 +121,27 @@ fun MeScreen(
     onOpenDetail: (MediaItemEntity) -> Unit,
     onPlayNow: (MediaItemEntity) -> Unit,
     onRemoveWatchLater: (MediaItemEntity) -> Unit,
+    onRemoveLiked: (MediaItemEntity) -> Unit,
     onClearWatchHistory: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onEnrichNow: () -> Unit,
     onResetCatalog: () -> Unit
 ) {
-    // 0 = Watch History, 1 = Watch Later, 2 = Settings
-    var selectedSection by rememberSaveable { mutableIntStateOf(0) }
+    var activeView by rememberSaveable { mutableIntStateOf(ME_VIEW_MENU) }
+
+    BackHandler(enabled = activeView != ME_VIEW_MENU) {
+        activeView = ME_VIEW_MENU
+    }
+
+    val topTitle = when (activeView) {
+        ME_VIEW_HISTORY -> "Watch History"
+        ME_VIEW_WATCH_LATER -> "Watch Later"
+        ME_VIEW_LIKED -> "Liked Content"
+        ME_VIEW_SETTINGS -> "Settings"
+        ME_VIEW_APP_INFO -> "App Info"
+        else -> "Me"
+    }
 
     Column(
         modifier = Modifier
@@ -124,59 +149,50 @@ fun MeScreen(
             .background(BdixColors.Background)
     ) {
         BdixTopBar(
-            title = "Me",
-            serverPillText = serverBanner.statusText,
+            title = topTitle,
+            serverPillText = if (activeView == ME_VIEW_MENU) serverBanner.statusText else null,
             isServerOnline = serverBanner.isOnline,
             isCastConnected = isCastConnected,
+            onBackClick = if (activeView != ME_VIEW_MENU) ({ activeView = ME_VIEW_MENU }) else null,
             onServerPillClick = onRefreshCircleFtp,
             onSearchClick = onSearchClick,
             onCastClick = onCastClick
         )
 
-        // 3-way Section Switcher: Watch History | Watch Later | Settings
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            MeSectionPill(
-                label = "History (${watchHistory.size})",
-                icon = Icons.Default.History,
-                selected = selectedSection == 0,
-                onClick = { selectedSection = 0 },
-                modifier = Modifier.weight(1f)
+        when (activeView) {
+            ME_VIEW_MENU -> MeListMenu(
+                watchHistoryCount = watchHistory.size,
+                watchLaterCount = watchLater.size,
+                likedCount = likedContent.size,
+                refreshRateInfo = refreshRateInfo,
+                settings = settings,
+                onOpenHistory = { activeView = ME_VIEW_HISTORY },
+                onOpenWatchLater = { activeView = ME_VIEW_WATCH_LATER },
+                onOpenLiked = { activeView = ME_VIEW_LIKED },
+                onOpenSettings = { activeView = ME_VIEW_SETTINGS },
+                onOpenAppInfo = { activeView = ME_VIEW_APP_INFO }
             )
-            MeSectionPill(
-                label = "Watch Later (${watchLater.size})",
-                icon = Icons.Default.Bookmark,
-                selected = selectedSection == 1,
-                onClick = { selectedSection = 1 },
-                modifier = Modifier.weight(1.1f)
-            )
-            MeSectionPill(
-                label = "Settings",
-                icon = Icons.Default.Settings,
-                selected = selectedSection == 2,
-                onClick = { selectedSection = 2 },
-                modifier = Modifier.weight(0.95f)
-            )
-        }
 
-        when (selectedSection) {
-            0 -> WatchHistorySection(
+            ME_VIEW_HISTORY -> WatchHistorySection(
                 items = watchHistory,
                 onOpenDetail = onOpenDetail,
                 onPlayNow = onPlayNow,
                 onClearHistory = onClearWatchHistory
             )
-            1 -> WatchLaterSection(
+
+            ME_VIEW_WATCH_LATER -> WatchLaterSection(
                 items = watchLater,
                 onOpenDetail = onOpenDetail,
-                onPlayNow = onPlayNow,
                 onRemoveWatchLater = onRemoveWatchLater
             )
-            else -> MeSettingsSection(
+
+            ME_VIEW_LIKED -> LikedContentSection(
+                items = likedContent,
+                onOpenDetail = onOpenDetail,
+                onRemoveLiked = onRemoveLiked
+            )
+
+            ME_VIEW_SETTINGS -> MeSettingsSection(
                 settings = settings,
                 refreshRateInfo = refreshRateInfo,
                 enrichProgress = enrichProgress,
@@ -186,47 +202,204 @@ fun MeScreen(
                 onEnrichNow = onEnrichNow,
                 onResetCatalog = onResetCatalog
             )
+
+            ME_VIEW_APP_INFO -> LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "standalone_app_info") {
+                    AppInfoCard(refreshRateInfo = refreshRateInfo)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun MeSectionPill(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+private fun MeListMenu(
+    watchHistoryCount: Int,
+    watchLaterCount: Int,
+    likedCount: Int,
+    refreshRateInfo: RefreshRateInfo,
+    settings: AppSettings,
+    onOpenHistory: () -> Unit,
+    onOpenWatchLater: () -> Unit,
+    onOpenLiked: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenAppInfo: () -> Unit
 ) {
-    Surface(
-        color = if (selected) BdixColors.Crimson else BdixColors.Surface,
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.fillMaxSize()
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
+        item(key = "library_group") {
+            MeListSectionTitle("My Library")
+            Spacer(Modifier.height(6.dp))
+            Surface(
+                color = BdixColors.Surface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(16.dp))
+            ) {
+                Column {
+                    MeMenuListRow(
+                        icon = Icons.Default.History,
+                        iconTint = BdixColors.SkyBlue,
+                        title = "Watch History",
+                        subtitle = "Recently watched titles & resume progress",
+                        badgeCount = watchHistoryCount,
+                        onClick = onOpenHistory
+                    )
+                    HorizontalDivider(color = BdixColors.SurfaceBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                    MeMenuListRow(
+                        icon = Icons.Default.Bookmark,
+                        iconTint = BdixColors.ImdbGold,
+                        title = "Watch Later",
+                        subtitle = "Movies & TV series saved to watch later",
+                        badgeCount = watchLaterCount,
+                        onClick = onOpenWatchLater
+                    )
+                    HorizontalDivider(color = BdixColors.SurfaceBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                    MeMenuListRow(
+                        icon = Icons.Default.Favorite,
+                        iconTint = BdixColors.Crimson,
+                        title = "Liked Content",
+                        subtitle = "Movies & TV series you liked",
+                        badgeCount = likedCount,
+                        onClick = onOpenLiked
+                    )
+                }
+            }
+        }
+
+        item(key = "preferences_group") {
+            MeListSectionTitle("Preferences & Info")
+            Spacer(Modifier.height(6.dp))
+            Surface(
+                color = BdixColors.Surface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(16.dp))
+            ) {
+                Column {
+                    val themeSummary = buildString {
+                        append(settings.themeMode.label)
+                        if (settings.amoledPitchBlack) append(" • AMOLED")
+                        if (settings.dynamicThemeEnabled) append(" • ${settings.dynamicColorOption.label}")
+                    }
+                    MeMenuListRow(
+                        icon = Icons.Default.Settings,
+                        iconTint = BdixColors.Emerald,
+                        title = "Settings",
+                        subtitle = "${refreshRateInfo.activeHz}Hz • $themeSummary",
+                        badgeCount = null,
+                        onClick = onOpenSettings
+                    )
+                    HorizontalDivider(color = BdixColors.SurfaceBorder, modifier = Modifier.padding(horizontal = 16.dp))
+                    MeMenuListRow(
+                        icon = Icons.Default.Info,
+                        iconTint = BdixColors.TextSecondary,
+                        title = "App Info",
+                        subtitle = "Streamer v${BuildConfig.VERSION_NAME} • Unlimited BDIX • Media3 + FFmpeg",
+                        badgeCount = null,
+                        onClick = onOpenAppInfo
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MeListSectionTitle(text: String) {
+    Text(
+        text = text,
+        color = BdixColors.TextSecondary,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.5.sp,
+        modifier = Modifier.padding(horizontal = 4.dp)
+    )
+}
+
+@Composable
+private fun MeMenuListRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    badgeCount: Int?,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Surface(
+            color = iconTint.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(11.dp),
+            modifier = Modifier.size(40.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) Color.White else BdixColors.TextSecondary,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(Modifier.width(5.dp))
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.width(14.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = label,
-                color = if (selected) Color.White else BdixColors.TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                text = title,
+                color = BdixColors.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = BdixColors.TextSecondary,
+                fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+
+        if (badgeCount != null) {
+            Surface(
+                color = BdixColors.SurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.padding(end = 6.dp)
+            ) {
+                Text(
+                    text = badgeCount.toString(),
+                    color = BdixColors.TextPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = BdixColors.TextMuted,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -258,7 +431,7 @@ private fun WatchHistorySection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Recently Watched",
+                    text = "Recently Watched (${items.size})",
                     color = BdixColors.TextPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
@@ -289,7 +462,6 @@ private fun WatchHistorySection(
 private fun WatchLaterSection(
     items: List<MediaItemEntity>,
     onOpenDetail: (MediaItemEntity) -> Unit,
-    onPlayNow: (MediaItemEntity) -> Unit,
     onRemoveWatchLater: (MediaItemEntity) -> Unit
 ) {
     if (items.isEmpty()) {
@@ -325,6 +497,50 @@ private fun WatchLaterSection(
                 trailingDescription = "Remove from Watch Later",
                 onClick = { onOpenDetail(item) },
                 onTrailingClick = { onRemoveWatchLater(item) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LikedContentSection(
+    items: List<MediaItemEntity>,
+    onOpenDetail: (MediaItemEntity) -> Unit,
+    onRemoveLiked: (MediaItemEntity) -> Unit
+) {
+    if (items.isEmpty()) {
+        MeEmptyStateCard(
+            icon = Icons.Default.Favorite,
+            title = "No Liked Content Yet",
+            subtitle = "Tap the heart button on any movie or TV series to add it to Liked Content."
+        )
+        return
+    }
+
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item(key = "liked_header") {
+            Text(
+                text = "Liked Movies & TV Series (${items.size})",
+                color = BdixColors.TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+        }
+
+        items(items, key = { "liked_${it.id}" }) { item ->
+            MeMediaListCard(
+                item = item,
+                showProgress = item.watchProgressFraction > 0.01f,
+                trailingIcon = Icons.Default.Favorite,
+                trailingTint = BdixColors.Crimson,
+                trailingDescription = "Remove from Liked Content",
+                onClick = { onOpenDetail(item) },
+                onTrailingClick = { onRemoveLiked(item) }
             )
         }
     }
@@ -492,7 +708,7 @@ private fun MeSettingsSection(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // 1. Appearance & App Theme (System / Light / Dark + AMOLED Pitch Black + Dynamic Theme Color Combinations)
+        // 1. Appearance & App Theme (System Default / Light / Dark + AMOLED Pitch Black + Dynamic Theme)
         item(key = "appearance_card") {
             MeSettingsCard(title = "Appearance & Theme", icon = Icons.Default.Palette) {
                 Text("Theme Mode", color = BdixColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -651,7 +867,7 @@ private fun MeSettingsSection(
             }
         }
 
-        // 2. Refresh Rate Selector (User chooses Auto Max, 60Hz, 90Hz, 120Hz, 144Hz)
+        // 2. Refresh Rate Selector
         item(key = "refresh_rate_card") {
             MeSettingsCard(title = "Display Refresh Rate", icon = Icons.Default.Speed) {
                 Text(
@@ -693,7 +909,7 @@ private fun MeSettingsSection(
             }
         }
 
-        // 3. CircleFTP Catalog & IMDb Metadata
+        // 3. CircleFTP + Direct Link Catalog & IMDb Metadata
         item(key = "catalog_sync_card") {
             MeSettingsCard(title = "Catalog & IMDb Metadata", icon = Icons.Default.Refresh) {
                 Button(
@@ -706,7 +922,7 @@ private fun MeSettingsSection(
                     Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (isBusySyncing) "Syncing Catalog..." else "Sync Latest Movies & Series",
+                        text = if (isBusySyncing) "Syncing CircleFTP & Direct Links..." else "Sync CircleFTP & Direct Links",
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -790,19 +1006,25 @@ private fun MeSettingsSection(
             }
         }
 
-        // 4. App Info Card
+        // 4. App Info Card inside Settings
         item(key = "app_info_card") {
-            MeSettingsCard(title = "App Info", icon = Icons.Default.Info) {
-                AppInfoRow("App Name", "BDIXStream")
-                AppInfoRow("Version", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
-                AppInfoRow("Audio & Video Engine", "Media3 ExoPlayer 1.4.1 + FFmpeg (EAC3 5.1 / AC3 / DTS)")
-                AppInfoRow("Display Refresh Rate", "${refreshRateInfo.activeHz} Hz (Max ${refreshRateInfo.maxSupportedHz} Hz)")
-                AppInfoRow("Media Source", "CircleFTP (http://new.circleftp.net/)")
-                AppInfoRow("Device", "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}")
-            }
+            AppInfoCard(refreshRateInfo = refreshRateInfo)
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun AppInfoCard(refreshRateInfo: RefreshRateInfo) {
+    MeSettingsCard(title = "App Info", icon = Icons.Default.Info) {
+        AppInfoRow("App Name", "Streamer")
+        AppInfoRow("Version", "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
+        AppInfoRow("Bandwidth", "Unlimited (Uncapped BDIX Line Rate)")
+        AppInfoRow("Audio & Video Engine", "Media3 ExoPlayer 1.4.1 + FFmpeg (EAC3 5.1 / AC3 / DTS)")
+        AppInfoRow("Display Refresh Rate", "${refreshRateInfo.activeHz} Hz (Max ${refreshRateInfo.maxSupportedHz} Hz)")
+        AppInfoRow("Media Source", "CircleFTP API + 29 Direct Link Servers")
+        AppInfoRow("Device", "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}")
     }
 }
 

@@ -81,6 +81,9 @@ interface MediaItemDao {
     @Query("SELECT * FROM media_items WHERE isWatchLater = 1 ORDER BY COALESCE(watchLaterAddedAt, addedAt) DESC")
     fun observeWatchLater(): Flow<List<MediaItemEntity>>
 
+    @Query("SELECT * FROM media_items WHERE isFavorite = 1 ORDER BY addedAt DESC, title ASC")
+    fun observeLikedContent(): Flow<List<MediaItemEntity>>
+
     @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
     fun observeMediaById(id: String): Flow<MediaItemEntity?>
 

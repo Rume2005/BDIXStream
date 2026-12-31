@@ -17,6 +17,7 @@ import com.bdixstream.app.data.remote.BdixMediaCrawler
 import com.bdixstream.app.data.remote.BdixServerRegistry
 import com.bdixstream.app.data.remote.BdixServerScanner
 import com.bdixstream.app.data.remote.CircleFtpApi
+import com.bdixstream.app.data.remote.CircleFtpDirectLinks
 import com.bdixstream.app.data.remote.CircleFtpPreloadedCatalog
 import com.bdixstream.app.data.remote.MetadataEnricher
 import com.bdixstream.app.data.remote.ResolvedStream
@@ -61,6 +62,7 @@ class BdixRepository(
     val continueWatchingFlow: Flow<List<MediaItemEntity>> = mediaDao.observeContinueWatching()
     val watchHistoryFlow: Flow<List<MediaItemEntity>> = mediaDao.observeWatchHistory()
     val watchLaterFlow: Flow<List<MediaItemEntity>> = mediaDao.observeWatchLater()
+    val likedContentFlow: Flow<List<MediaItemEntity>> = mediaDao.observeLikedContent()
     val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
 
     fun observeMediaById(id: String): Flow<MediaItemEntity?> = mediaDao.observeMediaById(id)
@@ -169,8 +171,9 @@ class BdixRepository(
     }
 
     /**
-     * Real-time CircleFTP website search (`GET http://new.circleftp.net:5000/api/posts?searchTerm=...`)
-     * returning available titles directly from `http://new.circleftp.net/`.
+     * Real-time CircleFTP search across BOTH:
+     * 1. CircleFTP REST API (`GET http://new.circleftp.net:5000/api/posts?searchTerm=...`)
+     * 2. ALL 29 non-Games/non-Software CircleFTP Direct Link sections (`index`, `index1`, `index2`, `ftp3..ftp17`)
      */
     suspend fun searchLiveOnCircleFtp(query: String): List<MediaItemEntity> = withContext(Dispatchers.IO) {
         val clean = query.trim()
@@ -178,33 +181,50 @@ class BdixRepository(
         val circleServer = serverDao.getServerById(BdixServerRegistry.CIRCLEFTP_PRIMARY_ID)
             ?: BdixServerRegistry.circleFtpServer()
 
-        val found = crawler.searchCircleFtpLive(circleServer, clean)
-        if (found.isEmpty()) return@withContext emptyList()
+        val (apiFound, directFound) = coroutineScope {
+            val apiJob = async { runCatching { crawler.searchCircleFtpLive(circleServer, clean) }.getOrDefault(emptyList()) }
+            val directJob = async { runCatching { crawler.searchCircleFtpDirectLinksLive(circleServer, clean) }.getOrDefault(emptyList()) }
+            apiJob.await() to directJob.await()
+        }
+
+        val combined = (apiFound + directFound).distinctBy { it.id }
+        if (combined.isEmpty()) return@withContext emptyList()
 
         val existing = mediaDao.getMediaByServer(circleServer.id)
-        val merged = mergeDedupingPreloaded(found, existing)
-        mediaDao.upsertAll(merged)
+        val merged = mergeDedupingPreloaded(combined, existing)
+        merged.chunked(500).forEach { chunk -> mediaDao.upsertAll(chunk) }
         refreshServerCountsFromDb(circleServer.id)
         merged
     }
 
     /**
      * Real-time detail loader:
-     * 1. Resolves preloaded `circleftp://resolve?...` OR `/api/posts/{id}` items into real playable
-     *    CircleFTP streams & Seasons/Episodes directly from `http://new.circleftp.net/`.
+     * 1. Resolves CircleFTP Direct Link folder entries (`index`, `index1`, `index2`, `ftp3..ftp17`),
+     *    preloaded `circleftp://resolve?...`, OR `/api/posts/{id}` items into real playable
+     *    video streams, Seasons/Episodes, and FTP subtitles/audio directly from CircleFTP.
      * 2. Enriches missing IMDb rating, poster, or synopsis on the fly via zero-key IMDb/TVMaze/Wikipedia.
      */
     suspend fun ensureRealTimeDetailsLoaded(mediaId: String): MediaItemEntity? = withContext(Dispatchers.IO) {
         var item = mediaDao.getMediaById(mediaId) ?: return@withContext null
         val server = serverDao.getServerById(item.serverId) ?: BdixServerRegistry.circleFtpServer()
 
-        val needsStreamResolve = CircleFtpApi.isCircleResolveUrl(item.streamUrl) ||
+        val isDirectLinkFolder = CircleFtpDirectLinks.isDirectLinkFolderItem(item)
+        val needsStreamResolve = isDirectLinkFolder ||
+            CircleFtpApi.isCircleResolveUrl(item.streamUrl) ||
             item.streamUrl.contains("/api/posts/", ignoreCase = true) ||
             ((item.mediaType == MediaType.TV_SERIES || item.mediaType == MediaType.TV_SHOW) &&
                 episodeDao.getEpisodesForSeries(item.id).isEmpty())
 
         if (needsStreamResolve) {
-            val detail = crawler.fetchCircleFtpPostDetail(server, item)
+            val detail = if (isDirectLinkFolder) {
+                crawler.resolveDirectLinkDetail(server, item)
+                    ?: crawler.fetchCircleFtpPostDetail(server, item)
+            } else {
+                crawler.fetchCircleFtpPostDetail(server, item)
+                    ?: if (item.folderUrl.startsWith("http", true) && !item.folderUrl.contains("/api/posts/", true)) {
+                        crawler.resolveDirectLinkDetail(server, item)
+                    } else null
+            }
             if (detail != null) {
                 item = detail.updatedItem.copy(
                     id = item.id,
@@ -224,7 +244,9 @@ class BdixRepository(
                 mediaDao.upsert(item)
                 if (detail.episodes.isNotEmpty()) {
                     episodeDao.deleteByMedia(item.id)
-                    episodeDao.upsertAll(detail.episodes.map { it.copy(mediaItemId = item.id) })
+                    detail.episodes.map { it.copy(mediaItemId = item.id) }
+                        .chunked(500)
+                        .forEach { chunk -> episodeDao.upsertAll(chunk) }
                 }
             }
         }
@@ -254,7 +276,7 @@ class BdixRepository(
             crawler.crawlServer(
                 server = server,
                 maxDepth = settings.maxCrawlDepth,
-                maxItems = settings.maxItemsPerServer.coerceAtLeast(800),
+                maxItems = 50_000,
                 onProgress = onProgress
             )
         } catch (err: Exception) {
@@ -266,14 +288,14 @@ class BdixRepository(
         val mergedItems = mergeDedupingPreloaded(crawlResult.items, existingList)
 
         if (mergedItems.isNotEmpty()) {
-            mediaDao.upsertAll(mergedItems)
+            mergedItems.chunked(500).forEach { chunk -> mediaDao.upsertAll(chunk) }
             if (crawlResult.episodes.isNotEmpty()) {
                 val idRemap = buildEpisodeIdRemap(crawlResult.items, mergedItems)
                 val mappedEps = crawlResult.episodes.map { ep ->
                     val newMediaId = idRemap[ep.mediaItemId] ?: ep.mediaItemId
                     ep.copy(mediaItemId = newMediaId)
                 }
-                episodeDao.upsertAll(mappedEps)
+                mappedEps.chunked(500).forEach { chunk -> episodeDao.upsertAll(chunk) }
             }
             refreshServerCountsFromDb(server.id)
         }
@@ -281,10 +303,10 @@ class BdixRepository(
     }
 
     /**
-     * Merges incoming live CircleFTP posts with existing/preloaded Room items:
+     * Merges incoming live CircleFTP API posts & Direct Link titles with existing/preloaded Room items:
      * - Matches by exact ID OR by `(normalizedTitle, mediaType)` so preloaded entries automatically
      *   absorb live CircleFTP `remotePostId`, `streamUrl`, and `posterUrl` while keeping their curated
-     *   IMDb rating, IMDb votes, and synopsis (zero duplicate cards!).
+     *   IMDb rating, IMDb votes, synopsis, Favorites (Liked), Watch Later, and Watch History!
      */
     private fun mergeDedupingPreloaded(
         freshItems: List<MediaItemEntity>,
@@ -293,14 +315,25 @@ class BdixRepository(
         val existingById = existingList.associateBy { it.id }
         val existingByTitleKey = existingList.associateBy { titleMatchKey(it.title, it.mediaType) }
 
-        return freshItems.map { item ->
-            val old = existingById[item.id] ?: existingByTitleKey[titleMatchKey(item.title, item.mediaType)]
-            if (old != null) {
-                val oldHasDirectLink = !CircleFtpApi.isCircleResolveUrl(old.streamUrl) &&
+        val seenKeys = LinkedHashMap<String, MediaItemEntity>(freshItems.size)
+
+        for (item in freshItems) {
+            val matchKey = titleMatchKey(item.title, item.mediaType)
+            val old = seenKeys[matchKey]
+                ?: existingById[item.id]
+                ?: existingByTitleKey[matchKey]
+
+            val merged = if (old != null) {
+                val oldHasDirectFile = !CircleFtpApi.isCircleResolveUrl(old.streamUrl) &&
                     !old.streamUrl.contains("/api/posts/", ignoreCase = true) &&
+                    !old.streamUrl.endsWith("/") &&
                     !old.streamUrl.endsWith("/null", ignoreCase = true)
                 val newIsPlaceholder = item.streamUrl.contains("/api/posts/", ignoreCase = true) ||
-                    CircleFtpApi.isCircleResolveUrl(item.streamUrl)
+                    CircleFtpApi.isCircleResolveUrl(item.streamUrl) ||
+                    item.streamUrl.endsWith("/")
+
+                val preferOldPostId = !old.remotePostId.isNullOrBlank() &&
+                    !old.remotePostId.startsWith(CircleFtpDirectLinks.DIR_POST_ID_PREFIX)
 
                 item.copy(
                     id = old.id, // Preserve existing/preloaded primary key to avoid duplicate rows
@@ -311,14 +344,14 @@ class BdixRepository(
                     lastPlayedAt = old.lastPlayedAt,
                     lastPositionMs = old.lastPositionMs,
                     durationMs = old.durationMs,
-                    streamUrl = if (oldHasDirectLink && newIsPlaceholder) old.streamUrl else item.streamUrl,
-                    remotePostId = item.remotePostId ?: old.remotePostId,
-                    folderUrl = if (!item.remotePostId.isNullOrBlank()) item.folderUrl else old.folderUrl,
+                    streamUrl = if (oldHasDirectFile && newIsPlaceholder) old.streamUrl else item.streamUrl,
+                    remotePostId = if (preferOldPostId) old.remotePostId else (item.remotePostId ?: old.remotePostId),
+                    folderUrl = if (preferOldPostId) old.folderUrl else if (!item.remotePostId.isNullOrBlank()) item.folderUrl else old.folderUrl,
                     imdbRating = old.imdbRating ?: item.imdbRating,
                     imdbVotes = old.imdbVotes ?: item.imdbVotes,
                     imdbId = old.imdbId ?: item.imdbId,
-                    posterUrl = item.posterUrl ?: old.posterUrl,
-                    backdropUrl = item.backdropUrl ?: old.backdropUrl,
+                    posterUrl = old.posterUrl ?: item.posterUrl,
+                    backdropUrl = old.backdropUrl ?: item.backdropUrl,
                     overview = old.overview ?: item.overview,
                     runtimeMinutes = old.runtimeMinutes ?: item.runtimeMinutes,
                     genres = if (old.imdbId != null && old.primaryGenre != "Uncategorized") old.genres else item.genres,
@@ -330,7 +363,9 @@ class BdixRepository(
             } else {
                 item
             }
-        }.distinctBy { it.id }
+            seenKeys[matchKey] = merged
+        }
+        return seenKeys.values.distinctBy { it.id }
     }
 
     private fun buildEpisodeIdRemap(

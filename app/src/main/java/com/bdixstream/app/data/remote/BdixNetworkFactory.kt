@@ -1,22 +1,27 @@
 package com.bdixstream.app.data.remote
 
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import java.net.InetAddress
+import java.net.Socket
 import java.net.URI
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
- * URL sanitizer and OkHttp factory tailored to real-world Bangladesh BDIX FTP/HTTP servers:
+ * URL sanitizer and uncapped high-throughput OkHttp factory tailored to Bangladesh BDIX FTP/HTTP servers:
+ * - Uncapped OkHttp Dispatcher concurrency (256 global / 64 per host) for instant catalog sync & search.
+ * - Custom HighThroughputSocketFactory with 1 MB TCP receive window & TCP_NODELAY for full gigabit BDIX speed.
+ * - Zero artificial read/call timeouts on streaming sockets for uninterrupted high-bitrate 4K/BluRay playback.
  * - Safely percent-encodes spaces, brackets, and Unicode without double-encoding %XX sequences.
- * - Forces HTTP/1.1 on streaming sockets to avoid HTTP/2 resets on legacy BDIX Nginx/Apache servers.
- * - Injects same-origin Referer & Browser User-Agent to satisfy BDIX anti-hotlink checks.
  * - Accepts self-signed / IP-mismatched certificates commonly deployed on BDIX HTTPS servers.
  */
 object BdixNetworkFactory {
@@ -24,7 +29,32 @@ object BdixNetworkFactory {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+    private const val TCP_RECV_BUFFER_BYTES = 1024 * 1024 // 1 MB TCP receive buffer for uncapped BDIX throughput
+    private const val TCP_SEND_BUFFER_BYTES = 256 * 1024  // 256 KB TCP send buffer
+
     private val PERCENT_ENCODED_REGEX = Regex("""%[0-9A-Fa-f]{2}""")
+
+    /**
+     * SocketFactory tuned for unlimited BDIX line-rate throughput (large TCP window + TCP_NODELAY).
+     */
+    private class HighThroughputSocketFactory(
+        private val delegate: SocketFactory = getDefault()
+    ) : SocketFactory() {
+        private fun tune(socket: Socket): Socket = socket.apply {
+            runCatching { receiveBufferSize = TCP_RECV_BUFFER_BYTES }
+            runCatching { sendBufferSize = TCP_SEND_BUFFER_BYTES }
+            runCatching { tcpNoDelay = true }
+            runCatching { keepAlive = true }
+        }
+
+        override fun createSocket(): Socket = tune(delegate.createSocket())
+        override fun createSocket(host: String?, port: Int): Socket = tune(delegate.createSocket(host, port))
+        override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+            tune(delegate.createSocket(host, port, localHost, localPort))
+        override fun createSocket(host: InetAddress?, port: Int): Socket = tune(delegate.createSocket(host, port))
+        override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+            tune(delegate.createSocket(address, port, localAddress, localPort))
+    }
 
     /**
      * Normalizes raw BDIX HTTP/HTTPS/FTP URLs so ExoPlayer & OkHttp never fail on
@@ -89,14 +119,21 @@ object BdixNetworkFactory {
     private val HEX_CHARS = "0123456789ABCDEF".toCharArray()
 
     /**
-     * Lightweight, low-RAM OkHttpClient for BDIX API/directory probing and crawling.
+     * Uncapped high-concurrency OkHttpClient for CircleFTP API, Direct Link directory indexing,
+     * live search, and poster downloads.
      */
     fun createApiClient(): OkHttpClient {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 256
+            maxRequestsPerHost = 64
+        }
         val builder = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
-            .connectionPool(ConnectionPool(6, 30, TimeUnit.SECONDS))
+            .dispatcher(dispatcher)
+            .socketFactory(HighThroughputSocketFactory())
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(24, 2, TimeUnit.MINUTES))
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -106,18 +143,25 @@ object BdixNetworkFactory {
     }
 
     /**
-     * Dedicated OkHttpClient for ExoPlayer media streaming from BDIX servers:
-     * - HTTP/1.1 + Accept-Encoding: identity for clean Content-Length and byte-range seeking
-     * - Clean browser User-Agent (no forced Referer on CircleFTP file nodes; same-origin Referer on DhakaFlix/FTPBD)
-     * - Lenient TLS for self-signed BDIX IPs and bounded connection pool for low RAM
+     * Dedicated uncapped high-bandwidth OkHttpClient for ExoPlayer media streaming from BDIX servers:
+     * - 1 MB TCP receive window + TCP_NODELAY + HTTP/1.1 + Accept-Encoding: identity for zero-throttle line rate
+     * - Uncapped Dispatcher (128 global / 32 per host) & warm connection pool for instant seeking
+     * - Zero read/call timeout cap so continuous multi-GB 4K/BluRay streams never get throttled or dropped
      */
     fun createStreamingClient(): OkHttpClient {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 128
+            maxRequestsPerHost = 32
+        }
         val builder = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .socketFactory(HighThroughputSocketFactory())
             .protocols(listOf(Protocol.HTTP_1_1))
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .writeTimeout(0, TimeUnit.MILLISECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)

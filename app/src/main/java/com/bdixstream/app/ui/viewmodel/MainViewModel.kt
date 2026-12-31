@@ -75,6 +75,10 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val likedContent: StateFlow<List<MediaItemEntity>> = repository.likedContentFlow
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val settings: StateFlow<AppSettings> = repository.settingsFlow
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
@@ -342,7 +346,11 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
     }
 
     fun toggleFavorite(item: MediaItemEntity) {
-        viewModelScope.launch { repository.toggleFavorite(item.id, !item.isFavorite) }
+        val next = !item.isFavorite
+        viewModelScope.launch {
+            repository.toggleFavorite(item.id, next)
+            _snackbarMessage.value = if (next) "Added \"${item.title}\" to Liked Content" else "Removed \"${item.title}\" from Liked Content"
+        }
     }
 
     fun toggleWatchLater(item: MediaItemEntity) {
@@ -372,7 +380,7 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         }
     }
 
-    // ---- Tab-Scoped Filter Modifiers + Real-Time CircleFTP Website Search ----
+    // ---- Tab-Scoped Filter Modifiers + Real-Time CircleFTP & Direct Link Search ----
 
     fun updateMoviesFilter(transform: (LibraryFilter) -> LibraryFilter) {
         _moviesFilter.update { transform(it).copy(mediaType = MediaType.MOVIE) }
@@ -406,11 +414,11 @@ class MainViewModel(private val repository: BdixRepository) : ViewModel() {
         liveSearchJob = viewModelScope.launch {
             if (!immediate) delay(350L)
             _isLiveSearching.value = true
-            _liveSearchNote.value = "Searching CircleFTP (new.circleftp.net) for \"$trimmed\"..."
+            _liveSearchNote.value = "Searching CircleFTP & Direct Links for \"$trimmed\"..."
             val liveHits = runCatching { repository.searchLiveOnCircleFtp(trimmed) }.getOrDefault(emptyList())
             _isLiveSearching.value = false
             _liveSearchNote.value = if (liveHits.isNotEmpty()) {
-                "Found ${liveHits.size} live title${if (liveHits.size == 1) "" else "s"} on new.circleftp.net"
+                "Found ${liveHits.size} live title${if (liveHits.size == 1) "" else "s"} across CircleFTP & Direct Links"
             } else {
                 null
             }

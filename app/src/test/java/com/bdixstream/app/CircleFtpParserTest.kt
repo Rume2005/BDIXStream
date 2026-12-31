@@ -232,7 +232,7 @@ class CircleFtpParserTest {
             CircleFtpApi.extractDirectStreamUrl("http://new.circleftp.net:5000/api/posts/600", seriesDetailRaw)
         )
         assertEquals(
-            "http://15.1.4.4/Series/Severance/S01/E01.mkv",
+            "http://15.1.4.5/Series/Severance/S01/E01.mkv",
             CircleFtpApi.toDirectIpUrl(seriesDetail.episodes[0].streamUrl)
         )
     }

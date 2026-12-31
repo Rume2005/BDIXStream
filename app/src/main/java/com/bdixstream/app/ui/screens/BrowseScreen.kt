@@ -160,7 +160,7 @@ fun CatalogGridScreen(
             OutlinedTextField(
                 value = filter.query,
                 onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
-                placeholder = { Text("Search movies & TV series on new.circleftp.net...", color = BdixColors.TextMuted, fontSize = 13.sp) },
+                placeholder = { Text("Search CircleFTP & Direct Link movies, series...", color = BdixColors.TextMuted, fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BdixColors.TextSecondary) },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {

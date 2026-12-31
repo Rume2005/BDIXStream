@@ -395,6 +395,7 @@ private fun BdixStreamAppRoot(
             composable(BottomTab.Me.route) {
                 val watchHistory by viewModel.watchHistory.collectAsState()
                 val watchLater by viewModel.watchLater.collectAsState()
+                val likedContent by viewModel.likedContent.collectAsState()
                 val settings by viewModel.settings.collectAsState()
                 val serverBanner by viewModel.activeServerBanner.collectAsState()
                 val enrichProgress by viewModel.enrichProgress.collectAsState()
@@ -403,6 +404,7 @@ private fun BdixStreamAppRoot(
                 MeScreen(
                     watchHistory = watchHistory,
                     watchLater = watchLater,
+                    likedContent = likedContent,
                     settings = settings,
                     refreshRateInfo = refreshRateInfo,
                     serverBanner = serverBanner,
@@ -414,6 +416,7 @@ private fun BdixStreamAppRoot(
                     onOpenDetail = { item -> navController.navigate("detail/${item.id}") },
                     onPlayNow = { item -> launchBuiltInPlayer(item) },
                     onRemoveWatchLater = viewModel::toggleWatchLater,
+                    onRemoveLiked = viewModel::toggleFavorite,
                     onClearWatchHistory = viewModel::clearWatchHistory,
                     onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
                     onUpdateSettings = viewModel::updateSettings,

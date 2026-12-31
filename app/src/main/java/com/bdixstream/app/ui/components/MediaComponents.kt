@@ -105,16 +105,16 @@ fun BdixTopBar(
         if (isBrandTitle) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "BDIX",
+                    text = "Stream",
                     color = BdixColors.Crimson,
-                    fontSize = 22.sp,
+                    fontSize = 23.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 0.8.sp
+                    letterSpacing = 0.6.sp
                 )
                 Text(
-                    text = "Stream",
+                    text = "er",
                     color = BdixColors.TextPrimary,
-                    fontSize = 22.sp,
+                    fontSize = 23.sp,
                     fontWeight = FontWeight.Bold
                 )
             }

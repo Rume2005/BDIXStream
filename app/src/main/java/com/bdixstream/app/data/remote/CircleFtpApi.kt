@@ -103,7 +103,7 @@ object CircleFtpApi {
         "new.circleftp.net" to "15.1.1.50",
         "index.circleftp.net" to "15.1.4.2",
         "index1.circleftp.net" to "15.1.4.9",
-        "index2.circleftp.net" to "15.1.4.4",
+        "index2.circleftp.net" to "15.1.4.5",
         "ftp3.circleftp.net" to "15.1.4.7",
         "ftp4.circleftp.net" to "15.1.1.5",
         "ftp5.circleftp.net" to "15.1.1.15",
