@@ -41,8 +41,6 @@ data class ExternalTrack(
 )
 
 enum class SortOption(val label: String, val shortLabel: String) {
-    IMDB_RATING_DESC("IMDb Rating (High → Low)", "IMDb ↓"),
-    IMDB_RATING_ASC("IMDb Rating (Low → High)", "IMDb ↑"),
     YEAR_DESC("Release Year (Newest First)", "Year ↓"),
     YEAR_ASC("Release Year (Oldest First)", "Year ↑"),
     LANGUAGE_ASC("Language (A → Z)", "Language"),
@@ -60,18 +58,16 @@ data class LibraryFilter(
     val selectedYear: Int? = null,
     val minYear: Int? = null,
     val maxYear: Int? = null,
-    val minImdbRating: Double? = null,
     val serverId: String? = null,
     val favoritesOnly: Boolean = false,
     val query: String = "",
-    val sortBy: SortOption = SortOption.RECENTLY_ADDED
+    val sortBy: SortOption = SortOption.YEAR_DESC
 ) {
     val activeFilterCount: Int
         get() = listOf(
             selectedLanguages.isNotEmpty(),
             selectedGenres.isNotEmpty(),
             selectedYear != null || minYear != null || maxYear != null,
-            minImdbRating != null,
             serverId != null,
             favoritesOnly
         ).count { it }

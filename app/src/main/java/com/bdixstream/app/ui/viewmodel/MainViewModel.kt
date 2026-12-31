@@ -4,7 +4,6 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.bdixstream.app.BuildConfig
 import com.bdixstream.app.data.local.BdixServerEntity
 import com.bdixstream.app.data.local.EpisodeEntity
 import com.bdixstream.app.data.local.MediaItemEntity
@@ -18,8 +17,6 @@ import com.bdixstream.app.data.model.ServerStatus
 import com.bdixstream.app.data.model.SortOption
 import com.bdixstream.app.data.repository.BdixRepository
 import com.bdixstream.app.data.repository.LibraryQueryEngine
-import com.bdixstream.app.update.AppUpdateChecker
-import com.bdixstream.app.update.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,8 +54,7 @@ data class ActiveServerBanner(
 )
 
 class MainViewModel(
-    private val repository: BdixRepository,
-    private val updateChecker: AppUpdateChecker
+    private val repository: BdixRepository
 ) : ViewModel() {
 
     val servers: StateFlow<List<BdixServerEntity>> = repository.serversFlow
@@ -111,22 +107,25 @@ class MainViewModel(
 
     val homeSections: StateFlow<HomeSections> = stableCatalogFlow
         .map { items ->
-            val topRated = items.sortedWith(
-                compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
+            val recentlySynced = items.sortedWith(
+                compareByDescending<MediaItemEntity> { it.addedAt }
                     .thenByDescending { it.releaseYear ?: 0 }
+                    .thenBy { it.title.lowercase() }
             ).take(14)
 
             val allMovies = items.filter { it.mediaType == MediaType.MOVIE }
             val allSeries = items.filter { it.mediaType == MediaType.TV_SERIES || it.mediaType == MediaType.TV_SHOW }
 
-            val moviesTop = allMovies.sortedWith(
-                compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
-                    .thenByDescending { it.releaseYear ?: 0 }
+            val moviesLatest = allMovies.sortedWith(
+                compareByDescending<MediaItemEntity> { it.releaseYear ?: 0 }
+                    .thenByDescending { it.addedAt }
+                    .thenBy { it.title.lowercase() }
             ).take(14)
 
-            val seriesTop = allSeries.sortedWith(
-                compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
-                    .thenByDescending { it.releaseYear ?: 0 }
+            val seriesLatest = allSeries.sortedWith(
+                compareByDescending<MediaItemEntity> { it.releaseYear ?: 0 }
+                    .thenByDescending { it.addedAt }
+                    .thenBy { it.title.lowercase() }
             ).take(14)
 
             val latest = items.sortedWith(
@@ -134,15 +133,15 @@ class MainViewModel(
                     .thenByDescending { it.addedAt }
             ).take(14)
 
-            val hero = topRated.firstOrNull { !it.posterUrl.isNullOrBlank() && !it.overview.isNullOrBlank() }
-                ?: topRated.firstOrNull { !it.overview.isNullOrBlank() }
+            val hero = latest.firstOrNull { !it.posterUrl.isNullOrBlank() && !it.overview.isNullOrBlank() }
+                ?: latest.firstOrNull { !it.posterUrl.isNullOrBlank() }
                 ?: items.firstOrNull()
 
             HomeSections(
                 featured = hero,
-                topRated = topRated,
-                movies = moviesTop,
-                series = seriesTop,
+                topRated = recentlySynced,
+                movies = moviesLatest,
+                series = seriesLatest,
                 tvShows = emptyList(),
                 latestReleases = latest,
                 totalMovieCount = allMovies.size,
@@ -154,13 +153,13 @@ class MainViewModel(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeSections())
 
-    private val _moviesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.MOVIE, sortBy = SortOption.IMDB_RATING_DESC))
+    private val _moviesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.MOVIE, sortBy = SortOption.YEAR_DESC))
     val moviesFilter: StateFlow<LibraryFilter> = _moviesFilter.asStateFlow()
 
-    private val _seriesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.TV_SERIES, sortBy = SortOption.IMDB_RATING_DESC))
+    private val _seriesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.TV_SERIES, sortBy = SortOption.YEAR_DESC))
     val seriesFilter: StateFlow<LibraryFilter> = _seriesFilter.asStateFlow()
 
-    private val _searchFilter = MutableStateFlow(LibraryFilter(mediaType = null, sortBy = SortOption.IMDB_RATING_DESC))
+    private val _searchFilter = MutableStateFlow(LibraryFilter(mediaType = null, sortBy = SortOption.YEAR_DESC))
     val searchFilter: StateFlow<LibraryFilter> = _searchFilter.asStateFlow()
 
     val filteredMovies: StateFlow<List<MediaItemEntity>> = combine(stableCatalogFlow, _moviesFilter) { items, f ->
@@ -247,12 +246,6 @@ class MainViewModel(
     private val _connectionError = MutableStateFlow<String?>(null)
     val connectionError: StateFlow<String?> = _connectionError.asStateFlow()
 
-    private val _isCheckingUpdate = MutableStateFlow(false)
-    val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
-
-    private val _updateCheckResult = MutableStateFlow<UpdateCheckResult?>(null)
-    val updateCheckResult: StateFlow<UpdateCheckResult?> = _updateCheckResult.asStateFlow()
-
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -286,20 +279,18 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             repository.initializeIfNeeded()
-            // Automatically load missing posters in the background immediately on startup
-            triggerAutoPosterHydration(limit = 60)
             // Fast lightweight ping so we immediately know whether user's ISP has CircleFTP BDIX
-            launch {
-                val pinged = runCatching { repository.pingCircleFtp() }.getOrNull()
-                if (pinged != null && pinged.status == ServerStatus.ONLINE) {
-                    _connectionError.value = null
-                } else {
-                    _connectionError.value = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
+            val pinged = runCatching { repository.pingCircleFtp() }.getOrNull()
+            if (pinged != null && pinged.status == ServerStatus.ONLINE) {
+                _connectionError.value = null
+                // Automatically load missing posters in the background
+                triggerAutoPosterHydration(limit = 60)
+                // Only auto-sync on startup if not yet synced or cooldown (>6h) expired — instant app open!
+                if (repository.shouldAutoSyncOnLaunch()) {
+                    syncCircleFtp(silent = true)
                 }
-            }
-            // Only auto-sync on startup if not yet synced or cooldown (>6h) expired — instant app open!
-            if (repository.shouldAutoSyncOnLaunch()) {
-                syncCircleFtp(silent = true)
+            } else {
+                _connectionError.value = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
             }
         }
     }
@@ -328,20 +319,6 @@ class MainViewModel(
         viewModelScope.launch {
             _networkDiagnostics.value = repository.fetchNetworkDiagnostics()
         }
-    }
-
-    fun checkForUpdates() {
-        if (_isCheckingUpdate.value) return
-        viewModelScope.launch {
-            _isCheckingUpdate.value = true
-            val result = updateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
-            _isCheckingUpdate.value = false
-            _updateCheckResult.value = result
-        }
-    }
-
-    fun dismissUpdateResult() {
-        _updateCheckResult.value = null
     }
 
     fun pingCircleFtpNow(showToast: Boolean = true) {
@@ -385,22 +362,24 @@ class MainViewModel(
             }
             _crawlProgress.value = null
 
-            if (summary.isOnline && summary.syncedTitleCount > 0) {
+            if (summary.isOnline) {
                 _connectionError.value = null
-                if (!silent) {
-                    val ms = summary.server.latencyMs?.let { " (${it}ms)" }.orEmpty()
-                    _snackbarMessage.value = "CircleFTP synced$ms • ${summary.syncedTitleCount} live titles"
+                if (summary.syncedTitleCount > 0) {
+                    if (!silent) {
+                        val ms = summary.server.latencyMs?.let { " (${it}ms)" }.orEmpty()
+                        _snackbarMessage.value = "CircleFTP synced$ms • ${summary.syncedTitleCount} live titles"
+                    }
+                    // Automatically fetch posters for newly synced items
+                    triggerAutoPosterHydration(limit = 60)
+                } else if (!silent) {
+                    _snackbarMessage.value = summary.errorMessage ?: "CircleFTP synced"
                 }
-                // Automatically fetch posters for newly synced items
-                triggerAutoPosterHydration(limit = 60)
-            } else if (!summary.isOnline) {
+            } else {
                 val err = summary.errorMessage ?: BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR
                 _connectionError.value = err
                 if (!silent) {
                     _snackbarMessage.value = err
                 }
-            } else if (!silent) {
-                _snackbarMessage.value = summary.errorMessage ?: "CircleFTP synced — no new titles returned"
             }
         }
     }
@@ -442,7 +421,7 @@ class MainViewModel(
                 _enrichProgress.value = if (progress.isFinished) null else progress
             }
             _enrichProgress.value = null
-            _snackbarMessage.value = if (count > 0) "Enriched $count titles with IMDb ratings, posters & synopses"
+            _snackbarMessage.value = if (count > 0) "Enriched $count titles with posters & synopses"
             else "All titles already enriched"
         }
     }
@@ -537,20 +516,19 @@ class MainViewModel(
     }
 
     fun applyQuickLanguageToSearch(language: String) {
-        _searchFilter.value = LibraryFilter(selectedLanguages = setOf(language), sortBy = SortOption.IMDB_RATING_DESC)
+        _searchFilter.value = LibraryFilter(selectedLanguages = setOf(language), sortBy = SortOption.YEAR_DESC)
     }
 
     fun applyQuickGenreToSearch(genre: String) {
-        _searchFilter.value = LibraryFilter(selectedGenres = setOf(genre), sortBy = SortOption.IMDB_RATING_DESC)
+        _searchFilter.value = LibraryFilter(selectedGenres = setOf(genre), sortBy = SortOption.YEAR_DESC)
     }
 
     class Factory(
-        private val repository: BdixRepository,
-        private val updateChecker: AppUpdateChecker
+        private val repository: BdixRepository
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(repository, updateChecker) as T
+            return MainViewModel(repository) as T
         }
     }
 }

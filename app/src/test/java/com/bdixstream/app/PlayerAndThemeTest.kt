@@ -14,7 +14,6 @@ import com.bdixstream.app.player.BdixRenderersFactory
 import com.bdixstream.app.player.PlayerSeekHelper
 import com.bdixstream.app.player.SubtitleSyncRenderer
 import com.bdixstream.app.player.VolumeBoostAudioProcessor
-import com.bdixstream.app.update.AppUpdateChecker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -206,20 +205,18 @@ class PlayerAndThemeTest {
     }
 
     @Test
-    fun appUpdateCheckerComparesSemVerAndExtractsApkUrlAndOfflineErrorMatches() {
-        assertTrue(AppUpdateChecker.compareSemVer("v1.10.0", "1.9.0") > 0)
-        assertTrue(AppUpdateChecker.compareSemVer("v2.0.0", "1.9.9") > 0)
-        assertEquals(0, AppUpdateChecker.compareSemVer("v1.9.0", "1.9.0"))
-        assertTrue(AppUpdateChecker.compareSemVer("v1.8.0", "1.9.0") < 0)
+    fun parallelDownloadHelpersParseContentRangeSmoothSpeedAndVerifyOfflineError() {
+        assertEquals(1_073_741_824L, BdixDownloadManager.parseContentRangeTotalBytes("bytes 0-0/1073741824"))
+        assertEquals(-1L, BdixDownloadManager.parseContentRangeTotalBytes("bytes 0-0/*"))
+        assertEquals(-1L, BdixDownloadManager.parseContentRangeTotalBytes(null))
 
-        val body = """
-            ## Streamer v1.9.0
-            [Download APK](https://github.com/Rume2005/Streamer/raw/apk-releases/Streamer-v1.9.0-release.apk)
-        """.trimIndent()
-        assertEquals(
-            "https://github.com/Rume2005/Streamer/raw/apk-releases/Streamer-v1.9.0-release.apk",
-            AppUpdateChecker.extractApkUrlFromBody(body)
-        )
+        // First speed sample initializes directly; subsequent samples smooth smoothly (70/30 EMA)
+        val first = BdixDownloadManager.computeSmoothedSpeed(0L, 50_000_000L)
+        assertEquals(50_000_000L, first)
+        val smoothed = BdixDownloadManager.computeSmoothedSpeed(50_000_000L, 30_000_000L)
+        assertEquals(44_000_000L, smoothed)
+        // Brief zero-byte read window retains prior steady speed instead of flashing 0 KB/s
+        assertEquals(44_000_000L, BdixDownloadManager.computeSmoothedSpeed(44_000_000L, 0L))
 
         assertEquals(
             "Error: Circle FTP is not your BDIX server, this app only works for Circle FTP.",

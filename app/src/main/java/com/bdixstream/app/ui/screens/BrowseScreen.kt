@@ -33,7 +33,6 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -354,19 +353,6 @@ fun CatalogGridScreen(
                         )
                     }
                 }
-                if (filter.minImdbRating != null) {
-                    item(key = "active_imdb") {
-                        FilterChip(
-                            selected = true,
-                            onClick = { onUpdateFilter { it.copy(minImdbRating = null) } },
-                            label = { Text("IMDb ${filter.minImdbRating}+", fontSize = 11.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BdixColors.ImdbGold.copy(alpha = 0.25f),
-                                selectedLabelColor = BdixColors.ImdbGold
-                            )
-                        )
-                    }
-                }
                 items(availableLanguages, key = { "ql_$it" }) { lang ->
                     val selected = lang in filter.selectedLanguages
                     FilterChip(
@@ -411,7 +397,7 @@ fun CatalogGridScreen(
                         text = when {
                             hasConnErr -> connectionError.orEmpty()
                             showSearchBar -> "Can't find it on the main CircleFTP API? Browse Direct Links in the More (☰) menu."
-                            else -> "Try adjusting your language, genre, release year, or IMDb rating filters."
+                            else -> "Try adjusting your language, genre, or release year filters."
                         },
                         color = if (hasConnErr) BdixColors.TextPrimary else BdixColors.TextSecondary,
                         fontSize = 13.sp
@@ -581,28 +567,6 @@ private fun FilterBottomSheetContent(
         }
 
         Spacer(Modifier.height(10.dp))
-
-        Text("Minimum IMDb Rating", color = BdixColors.ImdbGold, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-        Spacer(Modifier.height(6.dp))
-        val ratingChoices = listOf<Double?>(null, 6.0, 7.0, 8.0, 8.5, 9.0)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ratingChoices.forEach { rating ->
-                FilterChip(
-                    selected = filter.minImdbRating == rating,
-                    onClick = { onUpdateFilter { it.copy(minImdbRating = rating) } },
-                    leadingIcon = if (rating != null) {
-                        { Icon(Icons.Default.Star, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(14.dp)) }
-                    } else null,
-                    label = { Text(if (rating == null) "Any" else "$rating+", fontSize = 12.sp) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = BdixColors.ImdbGold.copy(alpha = 0.22f),
-                        selectedLabelColor = BdixColors.ImdbGold
-                    )
-                )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
         Text("Language", color = BdixColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         Spacer(Modifier.height(6.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

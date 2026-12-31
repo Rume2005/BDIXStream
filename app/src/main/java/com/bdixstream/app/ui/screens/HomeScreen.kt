@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +88,8 @@ fun HomeScreen(
     onOpenMoviesTab: () -> Unit,
     onOpenSeriesTab: () -> Unit
 ) {
+    val isOffline = !connectionError.isNullOrBlank()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -96,6 +99,8 @@ fun HomeScreen(
             title = "Streamer",
             isBrandTitle = true,
             isCastConnected = isCastConnected,
+            menuEnabled = !isOffline,
+            searchEnabled = !isOffline,
             onMenuClick = onMenuClick,
             onSearchClick = onSearchClick,
             onCastClick = onCastClick
@@ -111,22 +116,22 @@ fun HomeScreen(
             )
         }
 
+        // When CircleFTP fails to connect: remove ALL Home contents and display only ":(" + error message
+        if (isOffline) {
+            CircleFtpOfflineFullScreen(
+                errorMessage = connectionError.orEmpty(),
+                isBusySyncing = isBusySyncing,
+                onRetry = onRefreshCircleFtp
+            )
+            return
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (!connectionError.isNullOrBlank() && sections.featured != null) {
-                item(key = "connection_error_banner") {
-                    CircleFtpUnavailableCard(
-                        errorMessage = connectionError,
-                        isBusySyncing = isBusySyncing,
-                        onRetry = onRefreshCircleFtp
-                    )
-                }
-            }
-
-            // Featured Hero Banner with IMDb Rating, Poster & Synopsis
+            // Featured Hero Banner
             if (sections.featured != null) {
                 item(key = "hero", contentType = "hero") {
                     FeaturedHeroBanner(
@@ -137,15 +142,7 @@ fun HomeScreen(
                 }
             } else {
                 item(key = "empty_welcome", contentType = "empty") {
-                    if (!connectionError.isNullOrBlank()) {
-                        CircleFtpUnavailableCard(
-                            errorMessage = connectionError,
-                            isBusySyncing = isBusySyncing,
-                            onRetry = onRefreshCircleFtp
-                        )
-                    } else {
-                        EmptyLibraryCard(isBusySyncing = isBusySyncing, onRefresh = onRefreshCircleFtp)
-                    }
+                    EmptyLibraryCard(isBusySyncing = isBusySyncing, onRefresh = onRefreshCircleFtp)
                 }
             }
 
@@ -196,15 +193,15 @@ fun HomeScreen(
                 }
             }
 
-            // Top IMDb Rated
+            // Recently Added
             if (sections.topRated.isNotEmpty()) {
-                item(key = "top_imdb", contentType = "rail") {
-                    SectionHeader(title = "Top IMDb Rated")
+                item(key = "recently_added", contentType = "rail") {
+                    SectionHeader(title = "Recently Added")
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(sections.topRated, key = { "top_${it.id}" }, contentType = { "poster" }) { item ->
+                        items(sections.topRated, key = { "rec_${it.id}" }, contentType = { "poster" }) { item ->
                             MediaPosterCard(
                                 item = item,
                                 onClick = { onOpenDetail(item) },
@@ -435,48 +432,53 @@ private fun FeaturedHeroBanner(
 }
 
 @Composable
-private fun CircleFtpUnavailableCard(
+private fun CircleFtpOfflineFullScreen(
     errorMessage: String,
     isBusySyncing: Boolean,
     onRetry: () -> Unit
 ) {
-    Surface(
-        color = BdixColors.RoseError.copy(alpha = 0.12f),
-        shape = RoundedCornerShape(16.dp),
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .border(1.dp, BdixColors.RoseError.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .fillMaxSize()
+            .padding(horizontal = 28.dp)
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Text(
-                text = "CircleFTP Connection Error",
-                color = BdixColors.RoseError,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.ExtraBold
+                text = ":(",
+                color = BdixColors.Crimson,
+                fontSize = 68.sp,
+                fontWeight = FontWeight.Black,
+                textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
                 text = errorMessage,
                 color = BdixColors.TextPrimary,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                lineHeight = 19.sp
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 22.sp,
+                textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(22.dp))
             Button(
                 onClick = onRetry,
                 enabled = !isBusySyncing,
                 colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 11.dp)
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
+                Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (isBusySyncing) "Checking CircleFTP..." else "Retry CircleFTP Connection",
+                    text = if (isBusySyncing) "Connecting to CircleFTP..." else "Retry Connection",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 12.5.sp
+                    fontSize = 13.5.sp
                 )
             }
         }

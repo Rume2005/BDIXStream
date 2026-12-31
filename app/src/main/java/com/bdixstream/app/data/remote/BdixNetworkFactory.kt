@@ -29,22 +29,25 @@ object BdixNetworkFactory {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
-    private const val TCP_RECV_BUFFER_BYTES = 1024 * 1024 // 1 MB TCP receive buffer for uncapped BDIX throughput
-    private const val TCP_SEND_BUFFER_BYTES = 256 * 1024  // 256 KB TCP send buffer
+    private const val TCP_RECV_BUFFER_BYTES = 4 * 1024 * 1024 // 4 MB TCP receive buffer for steady max BDIX speed
+    private const val TCP_SEND_BUFFER_BYTES = 512 * 1024      // 512 KB TCP send buffer
 
     private val PERCENT_ENCODED_REGEX = Regex("""%[0-9A-Fa-f]{2}""")
 
     /**
-     * SocketFactory tuned for unlimited BDIX line-rate throughput (large TCP window + TCP_NODELAY).
+     * SocketFactory tuned for steady maximum BDIX line-rate throughput (4 MB TCP receive window,
+     * bandwidth-first performance preference, keep-alive, and TCP_NODELAY).
      */
     private class HighThroughputSocketFactory(
         private val delegate: SocketFactory = getDefault()
     ) : SocketFactory() {
         private fun tune(socket: Socket): Socket = socket.apply {
+            runCatching { setPerformancePreferences(0, 1, 2) } // Prioritize bandwidth over latency/connect time
             runCatching { receiveBufferSize = TCP_RECV_BUFFER_BYTES }
             runCatching { sendBufferSize = TCP_SEND_BUFFER_BYTES }
             runCatching { tcpNoDelay = true }
             runCatching { keepAlive = true }
+            runCatching { trafficClass = 0x10 }
         }
 
         override fun createSocket(): Socket = tune(delegate.createSocket())
@@ -133,7 +136,7 @@ object BdixNetworkFactory {
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .connectionPool(ConnectionPool(24, 2, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -143,15 +146,15 @@ object BdixNetworkFactory {
     }
 
     /**
-     * Dedicated uncapped high-bandwidth OkHttpClient for ExoPlayer media streaming from BDIX servers:
-     * - 1 MB TCP receive window + TCP_NODELAY + HTTP/1.1 + Accept-Encoding: identity for zero-throttle line rate
-     * - Uncapped Dispatcher (128 global / 32 per host) & warm connection pool for instant seeking
-     * - Zero read/call timeout cap so continuous multi-GB 4K/BluRay streams never get throttled or dropped
+     * Dedicated uncapped high-bandwidth OkHttpClient for ExoPlayer media streaming and multi-stream downloads:
+     * - 4 MB TCP receive window + TCP_NODELAY + HTTP/1.1 + Connection: keep-alive + Accept-Encoding: identity
+     * - High per-host concurrency (64 per host) & long-lived warm connection pool (10 min) to eliminate speed drops
+     * - Zero read/call timeout cap so continuous multi-GB streams & downloads stay pinned at max ISP speed
      */
     fun createStreamingClient(): OkHttpClient {
         val dispatcher = Dispatcher().apply {
             maxRequests = 128
-            maxRequestsPerHost = 32
+            maxRequestsPerHost = 64
         }
         val builder = OkHttpClient.Builder()
             .dispatcher(dispatcher)
@@ -161,7 +164,7 @@ object BdixNetworkFactory {
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .writeTimeout(0, TimeUnit.MILLISECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)
-            .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(32, 10, TimeUnit.MINUTES))
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)

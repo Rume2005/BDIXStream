@@ -6,7 +6,7 @@ import com.bdixstream.app.data.model.SortOption
 
 /**
  * Pure filtering and multi-facet sorting engine for Movies & TV Series across
- * Language, Genre, Release Year, IMDb Rating, Server, Favorites, and Search query.
+ * Language, Genre, Release Year, Server, Favorites, and Search query.
  */
 object LibraryQueryEngine {
 
@@ -55,21 +55,15 @@ object LibraryQueryEngine {
                 }
             }
             .filter { item ->
-                // 5. Minimum IMDb Rating
-                val minRating = filter.minImdbRating
-                if (minRating == null) true
-                else (item.imdbRating ?: 0.0) >= minRating
-            }
-            .filter { item ->
-                // 6. Specific BDIX server filter
+                // 5. Specific BDIX server filter
                 filter.serverId == null || item.serverId == filter.serverId
             }
             .filter { item ->
-                // 7. Favorites filter
+                // 6. Favorites filter
                 !filter.favoritesOnly || item.isFavorite
             }
             .filter { item ->
-                // 8. Instant search across title, original folder/file name, genres, language, year, and server name
+                // 7. Instant search across title, original folder/file name, genres, language, year, and server name
                 if (query.isEmpty()) true
                 else {
                     val directMatch = item.title.lowercase().contains(query) ||
@@ -77,8 +71,7 @@ object LibraryQueryEngine {
                         item.genres.lowercase().contains(query) ||
                         item.language.lowercase().contains(query) ||
                         item.serverName.lowercase().contains(query) ||
-                        (item.releaseYear?.toString()?.contains(query) == true) ||
-                        (item.imdbId?.lowercase()?.contains(query) == true)
+                        (item.releaseYear?.toString()?.contains(query) == true)
                     if (directMatch) true
                     else if (queryTokens.isNotEmpty()) {
                         val hay = normalizeSearch("${item.title} ${item.originalFileName} ${item.genres} ${item.language} ${item.releaseYear ?: ""}")
@@ -89,38 +82,26 @@ object LibraryQueryEngine {
             .toList()
 
         return when (filter.sortBy) {
-            SortOption.IMDB_RATING_DESC -> filtered.sortedWith(
-                compareByDescending<MediaItemEntity> { it.imdbRating ?: -1.0 }
-                    .thenByDescending { it.releaseYear ?: 0 }
-                    .thenBy { it.title.lowercase() }
-            )
-
-            SortOption.IMDB_RATING_ASC -> filtered.sortedWith(
-                compareBy<MediaItemEntity> { it.imdbRating ?: Double.MAX_VALUE }
-                    .thenBy { it.title.lowercase() }
-            )
-
             SortOption.YEAR_DESC -> filtered.sortedWith(
                 compareByDescending<MediaItemEntity> { it.releaseYear ?: -1 }
-                    .thenByDescending { it.imdbRating ?: -1.0 }
+                    .thenByDescending { it.addedAt }
                     .thenBy { it.title.lowercase() }
             )
 
             SortOption.YEAR_ASC -> filtered.sortedWith(
                 compareBy<MediaItemEntity> { it.releaseYear ?: Int.MAX_VALUE }
-                    .thenByDescending { it.imdbRating ?: -1.0 }
                     .thenBy { it.title.lowercase() }
             )
 
             SortOption.LANGUAGE_ASC -> filtered.sortedWith(
                 compareBy<MediaItemEntity> { if (it.language == "Unknown") "zzz" else it.language.lowercase() }
-                    .thenByDescending { it.imdbRating ?: -1.0 }
+                    .thenByDescending { it.releaseYear ?: 0 }
                     .thenBy { it.title.lowercase() }
             )
 
             SortOption.GENRE_ASC -> filtered.sortedWith(
                 compareBy<MediaItemEntity> { if (it.primaryGenre == "Uncategorized") "zzz" else it.primaryGenre.lowercase() }
-                    .thenByDescending { it.imdbRating ?: -1.0 }
+                    .thenByDescending { it.releaseYear ?: 0 }
                     .thenBy { it.title.lowercase() }
             )
 
@@ -130,7 +111,8 @@ object LibraryQueryEngine {
 
             SortOption.RECENTLY_ADDED -> filtered.sortedWith(
                 compareByDescending<MediaItemEntity> { it.addedAt }
-                    .thenByDescending { it.imdbRating ?: -1.0 }
+                    .thenByDescending { it.releaseYear ?: 0 }
+                    .thenBy { it.title.lowercase() }
             )
         }
     }

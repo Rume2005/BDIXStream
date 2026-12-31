@@ -136,12 +136,14 @@ class MainActivity : ComponentActivity() {
 
     private var refreshRateInfo by mutableStateOf(RefreshRateInfo(60, 60))
     private var preferredRefreshRateHz by mutableIntStateOf(0)
+    private var openDownloadsTrigger by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Unified edge-to-edge layout across Android 7 (API 24) through Android 17
         runCatching { WindowCompat.setDecorFitsSystemWindows(window, false) }
         refreshRateInfo = DisplayRefreshRateHelper.applyRefreshRate(this, preferredRefreshRateHz)
+        consumeDownloadNotificationIntent(intent)
         val appContainer = (application as BdixStreamApplication).container
 
         setContent {
@@ -183,14 +185,28 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val vm: MainViewModel = viewModel(
-                    factory = MainViewModel.Factory(appContainer.repository, appContainer.updateChecker)
+                    factory = MainViewModel.Factory(appContainer.repository)
                 )
                 BdixStreamAppRoot(
                     viewModel = vm,
                     appContainer = appContainer,
-                    refreshRateInfo = refreshRateInfo
+                    refreshRateInfo = refreshRateInfo,
+                    openDownloadsTrigger = openDownloadsTrigger
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeDownloadNotificationIntent(intent)
+    }
+
+    private fun consumeDownloadNotificationIntent(targetIntent: Intent?) {
+        if (targetIntent?.getBooleanExtra(BdixDownloadManager.EXTRA_OPEN_DOWNLOADS, false) == true) {
+            targetIntent.removeExtra(BdixDownloadManager.EXTRA_OPEN_DOWNLOADS)
+            openDownloadsTrigger++
         }
     }
 
@@ -204,7 +220,8 @@ class MainActivity : ComponentActivity() {
 private fun BdixStreamAppRoot(
     viewModel: MainViewModel,
     appContainer: AppContainer,
-    refreshRateInfo: RefreshRateInfo
+    refreshRateInfo: RefreshRateInfo,
+    openDownloadsTrigger: Int
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -216,6 +233,7 @@ private fun BdixStreamAppRoot(
     val settings by viewModel.settings.collectAsState()
     val downloads by appContainer.downloadManager.downloads.collectAsState()
     val connectionError by viewModel.connectionError.collectAsState()
+    val isCircleFtpOffline = !connectionError.isNullOrBlank()
     val snackbarMessage by viewModel.snackbarMessage.collectAsState()
     val castState by appContainer.castManager.state.collectAsState()
     var showCastSheet by remember { mutableStateOf(false) }
@@ -311,7 +329,9 @@ private fun BdixStreamAppRoot(
     }
 
     fun openMoreDrawer() {
-        scope.launch { drawerState.open() }
+        if (!isCircleFtpOffline) {
+            scope.launch { drawerState.open() }
+        }
     }
 
     fun openCastSheet(title: String? = null, streamUrl: String? = null) {
@@ -322,8 +342,10 @@ private fun BdixStreamAppRoot(
     }
 
     fun openSearchScreen() {
-        navController.navigate(ROUTE_SEARCH) {
-            launchSingleTop = true
+        if (!isCircleFtpOffline) {
+            navController.navigate(ROUTE_SEARCH) {
+                launchSingleTop = true
+            }
         }
     }
 
@@ -445,9 +467,26 @@ private fun BdixStreamAppRoot(
     val currentRoute = navBackStackEntry?.destination?.route
     val showBottomBar = tabs.any { it.route == currentRoute }
 
+    // Pressing any download notification automatically redirects to Me -> Downloads
+    LaunchedEffect(openDownloadsTrigger) {
+        if (openDownloadsTrigger > 0) {
+            navigateToTab(BottomTab.Me.route)
+        }
+    }
+
+    // When CircleFTP fails to connect, automatically return to Home and close drawer (other tabs disabled)
+    LaunchedEffect(isCircleFtpOffline) {
+        if (isCircleFtpOffline) {
+            if (drawerState.isOpen) drawerState.close()
+            if (currentRoute != null && currentRoute != BottomTab.Home.route && openDownloadsTrigger == 0) {
+                navigateToTab(BottomTab.Home.route)
+            }
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = showBottomBar || currentRoute == ROUTE_SEARCH,
+        gesturesEnabled = !isCircleFtpOffline && (showBottomBar || currentRoute == ROUTE_SEARCH),
         drawerContent = {
             MoreDirectLinksDrawerSheet(
                 onSelectSource = ::openDirectLinkSource,
@@ -477,25 +516,31 @@ private fun BdixStreamAppRoot(
                             ) {
                                 tabs.forEach { tab ->
                                     val selected = currentRoute == tab.route
+                                    val tabEnabled = !isCircleFtpOffline || tab == BottomTab.Home
+                                    val itemTint = when {
+                                        !tabEnabled -> BdixColors.TextMuted.copy(alpha = 0.35f)
+                                        selected -> BdixColors.Crimson
+                                        else -> BdixColors.TextSecondary
+                                    }
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center,
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(RoundedCornerShape(12.dp))
-                                            .clickable { navigateToTab(tab.route) }
+                                            .clickable(enabled = tabEnabled) { navigateToTab(tab.route) }
                                             .padding(vertical = 5.dp)
                                     ) {
                                         Icon(
                                             imageVector = tab.icon,
                                             contentDescription = tab.label,
-                                            tint = if (selected) BdixColors.Crimson else BdixColors.TextSecondary,
+                                            tint = itemTint,
                                             modifier = Modifier.size(22.dp)
                                         )
                                         Spacer(Modifier.height(3.dp))
                                         Text(
                                             text = tab.label,
-                                            color = if (selected) BdixColors.Crimson else BdixColors.TextSecondary,
+                                            color = itemTint,
                                             fontSize = 11.sp,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             maxLines = 1,
@@ -629,8 +674,6 @@ private fun BdixStreamAppRoot(
                     val enrichProgress by viewModel.enrichProgress.collectAsState()
                     val crawlProgress by viewModel.crawlProgress.collectAsState()
                     val isPinging by viewModel.isPingingCircleFtp.collectAsState()
-                    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsState()
-                    val updateCheckResult by viewModel.updateCheckResult.collectAsState()
 
                     MeScreen(
                         watchHistory = watchHistory,
@@ -644,8 +687,7 @@ private fun BdixStreamAppRoot(
                         enrichProgress = enrichProgress,
                         isBusySyncing = crawlProgress != null,
                         isPinging = isPinging,
-                        isCheckingUpdate = isCheckingUpdate,
-                        updateCheckResult = updateCheckResult,
+                        openDownloadsTrigger = openDownloadsTrigger,
                         isCastConnected = castState.connectedDevice != null,
                         onMenuClick = ::openMoreDrawer,
                         onSearchClick = { openSearchScreen() },
@@ -665,8 +707,6 @@ private fun BdixStreamAppRoot(
                         onClearWatchHistory = viewModel::clearWatchHistory,
                         onPingCircleFtp = { viewModel.pingCircleFtpNow(showToast = true) },
                         onRefreshCircleFtp = { viewModel.syncCircleFtp(silent = false) },
-                        onCheckForUpdate = viewModel::checkForUpdates,
-                        onDismissUpdateResult = viewModel::dismissUpdateResult,
                         onUpdateSettings = viewModel::updateSettings,
                         onEnrichNow = viewModel::enrichLibraryMetadata,
                         onResetCatalog = viewModel::resetAndReseedCatalog

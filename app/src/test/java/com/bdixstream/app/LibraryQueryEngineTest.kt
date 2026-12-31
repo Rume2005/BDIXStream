@@ -83,10 +83,10 @@ class LibraryQueryEngineTest {
     }
 
     @Test
-    fun filtersByLanguageGenreYearAndMinImdbRating() {
+    fun filtersByLanguageGenreAndYear() {
         val bangla = LibraryQueryEngine.applyFilterAndSort(
             catalog,
-            LibraryFilter(selectedLanguages = setOf("Bangla"), minImdbRating = 8.0)
+            LibraryFilter(selectedLanguages = setOf("Bangla"))
         )
         assertEquals(1, bangla.size)
         assertEquals("Hawa", bangla.first().title)
@@ -100,9 +100,8 @@ class LibraryQueryEngineTest {
     }
 
     @Test
-    fun sortsByImdbRatingYearLanguageAndGenre() {
-        val byImdbDesc = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.IMDB_RATING_DESC))
-        assertEquals("Breaking Bad", byImdbDesc.first().title)
+    fun sortsByYearLanguageGenreTitleWithoutImdbRatingSort() {
+        assertTrue(SortOption.entries.none { it.name.contains("IMDB", ignoreCase = true) })
 
         val byYearDesc = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.YEAR_DESC))
         assertEquals(2024, byYearDesc.first().releaseYear)

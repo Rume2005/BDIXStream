@@ -82,23 +82,25 @@ fun BdixTopBar(
     serverPillText: String? = null,
     isServerOnline: Boolean = false,
     isCastConnected: Boolean = false,
+    menuEnabled: Boolean = true,
+    searchEnabled: Boolean = true,
     onMenuClick: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     onServerPillClick: (() -> Unit)? = null,
     onSearchClick: (() -> Unit)? = null,
     onCastClick: () -> Unit
 ) {
-    val hasLeadingIcon = onBackClick != null || onMenuClick != null
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .background(BdixColors.Background)
             .statusBarsPadding()
-            .padding(start = if (hasLeadingIcon) 4.dp else 16.dp, end = 6.dp, top = 8.dp, bottom = 6.dp)
+            .height(56.dp)
+            .padding(horizontal = 4.dp)
     ) {
         if (onBackClick != null) {
-            IconButton(onClick = onBackClick) {
+            IconButton(onClick = onBackClick, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
@@ -106,42 +108,56 @@ fun BdixTopBar(
                 )
             }
         } else if (onMenuClick != null) {
-            IconButton(onClick = onMenuClick) {
+            IconButton(
+                onClick = onMenuClick,
+                enabled = menuEnabled,
+                modifier = Modifier.size(48.dp)
+            ) {
                 Icon(
                     imageVector = Icons.Default.Menu,
                     contentDescription = "More",
-                    tint = BdixColors.TextPrimary
+                    tint = if (menuEnabled) BdixColors.TextPrimary else BdixColors.TextMuted.copy(alpha = 0.4f)
+                )
+            }
+        } else {
+            Spacer(Modifier.width(12.dp))
+        }
+
+        // Single weighted title container ensures Search & Cast icons remain locked at the exact same right-edge coordinates across all tabs
+        Box(
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
+        ) {
+            if (isBrandTitle) {
+                Text(
+                    text = "Streamer",
+                    color = BdixColors.Crimson,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.6.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Text(
+                    text = title,
+                    color = BdixColors.TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-
-        if (isBrandTitle) {
-            Text(
-                text = "Streamer",
-                color = BdixColors.Crimson,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 0.6.sp
-            )
-        } else {
-            Text(
-                text = title,
-                color = BdixColors.TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-        }
-
-        Spacer(Modifier.weight(1f))
 
         if (!serverPillText.isNullOrBlank()) {
             Surface(
                 color = BdixColors.SurfaceElevated,
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier
+                    .padding(end = 4.dp)
                     .border(0.75.dp, BdixColors.SurfaceBorder, RoundedCornerShape(20.dp))
                     .then(if (onServerPillClick != null) Modifier.clickable(onClick = onServerPillClick) else Modifier)
             ) {
@@ -163,20 +179,24 @@ fun BdixTopBar(
             }
         }
 
-        // Top-right Search icon
+        // Top-right Search icon — fixed 48dp slot
         if (onSearchClick != null) {
-            IconButton(onClick = onSearchClick) {
+            IconButton(
+                onClick = onSearchClick,
+                enabled = searchEnabled,
+                modifier = Modifier.size(48.dp)
+            ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Search",
-                    tint = BdixColors.TextPrimary,
+                    tint = if (searchEnabled) BdixColors.TextPrimary else BdixColors.TextMuted.copy(alpha = 0.4f),
                     modifier = Modifier.size(23.dp)
                 )
             }
         }
 
-        // Top-right Cast button
-        IconButton(onClick = onCastClick) {
+        // Top-right Cast button — fixed 48dp slot
+        IconButton(onClick = onCastClick, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = if (isCastConnected) Icons.Default.CastConnected else Icons.Default.Cast,
                 contentDescription = "Cast to TV",

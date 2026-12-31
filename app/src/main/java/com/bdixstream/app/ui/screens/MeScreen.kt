@@ -1,8 +1,6 @@
 package com.bdixstream.app.ui.screens
 
-import android.content.Intent
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -45,8 +43,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -63,6 +59,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,7 +97,6 @@ import com.bdixstream.app.ui.components.StatusDot
 import com.bdixstream.app.ui.components.formatBytes
 import com.bdixstream.app.ui.theme.BdixColors
 import com.bdixstream.app.ui.viewmodel.ActiveServerBanner
-import com.bdixstream.app.update.UpdateCheckResult
 
 private const val ME_VIEW_MENU = 0
 private const val ME_VIEW_HISTORY = 1
@@ -114,8 +110,8 @@ private const val ME_VIEW_BUILDER_INFO = 7
 /**
  * List-organized "Me" tab hosting:
  * - CircleFTP Sync + Live Ping card (exclusively in Me tab)
- * - Watch History (including Direct Link playback), Watch Later, Liked Content, Downloads
- * - Settings, Check for Update (GitHub `Rume2005/Streamer`), App Info, and Builder Info
+ * - Downloads (auto-opened when tapping a download notification), Watch History (including Direct Link playback), Watch Later, Liked Content
+ * - Settings, App Info, and Builder Info
  */
 @Composable
 fun MeScreen(
@@ -130,8 +126,7 @@ fun MeScreen(
     enrichProgress: EnrichProgress?,
     isBusySyncing: Boolean,
     isPinging: Boolean,
-    isCheckingUpdate: Boolean = false,
-    updateCheckResult: UpdateCheckResult? = null,
+    openDownloadsTrigger: Int = 0,
     isCastConnected: Boolean,
     onMenuClick: () -> Unit,
     onSearchClick: () -> Unit,
@@ -148,14 +143,17 @@ fun MeScreen(
     onClearWatchHistory: () -> Unit,
     onPingCircleFtp: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
-    onCheckForUpdate: () -> Unit = {},
-    onDismissUpdateResult: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onEnrichNow: () -> Unit,
     onResetCatalog: () -> Unit
 ) {
-    val context = LocalContext.current
     var activeView by rememberSaveable { mutableIntStateOf(ME_VIEW_MENU) }
+
+    LaunchedEffect(openDownloadsTrigger) {
+        if (openDownloadsTrigger > 0) {
+            activeView = ME_VIEW_DOWNLOADS
+        }
+    }
 
     BackHandler(enabled = activeView != ME_VIEW_MENU) {
         activeView = if (activeView == ME_VIEW_BUILDER_INFO) ME_VIEW_SETTINGS else ME_VIEW_MENU
@@ -199,12 +197,10 @@ fun MeScreen(
                 connectionError = connectionError,
                 isBusySyncing = isBusySyncing,
                 isPinging = isPinging,
-                isCheckingUpdate = isCheckingUpdate,
                 refreshRateInfo = refreshRateInfo,
                 settings = settings,
                 onPingCircleFtp = onPingCircleFtp,
                 onRefreshCircleFtp = onRefreshCircleFtp,
-                onCheckForUpdate = onCheckForUpdate,
                 onOpenHistory = { activeView = ME_VIEW_HISTORY },
                 onOpenWatchLater = { activeView = ME_VIEW_WATCH_LATER },
                 onOpenLiked = { activeView = ME_VIEW_LIKED },
@@ -276,150 +272,6 @@ fun MeScreen(
             }
         }
     }
-
-    if (updateCheckResult != null) {
-        AppUpdateResultDialog(
-            result = updateCheckResult,
-            onOpenUrl = { url ->
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }
-            },
-            onRetry = {
-                onDismissUpdateResult()
-                onCheckForUpdate()
-            },
-            onDismiss = onDismissUpdateResult
-        )
-    }
-}
-
-@Composable
-private fun AppUpdateResultDialog(
-    result: UpdateCheckResult,
-    onOpenUrl: (String) -> Unit,
-    onRetry: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = BdixColors.Surface,
-        titleContentColor = BdixColors.TextPrimary,
-        textContentColor = BdixColors.TextSecondary,
-        title = {
-            Text(
-                text = when (result) {
-                    is UpdateCheckResult.UpdateAvailable -> "Update Available (v${result.latestVersion})"
-                    is UpdateCheckResult.UpToDate -> "You're Up to Date"
-                    is UpdateCheckResult.Error -> "Update Check Failed"
-                },
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (result) {
-                    is UpdateCheckResult.UpdateAvailable -> {
-                        Text(
-                            text = "Installed: v${result.currentVersion}  →  Latest: v${result.latestVersion}",
-                            color = BdixColors.Emerald,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        if (result.releaseNotes.isNotBlank()) {
-                            Text(
-                                text = result.releaseNotes,
-                                color = BdixColors.TextSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 17.sp
-                            )
-                        }
-                        Text(
-                            text = "Source: github.com/Rume2005/Streamer",
-                            color = BdixColors.TextMuted,
-                            fontSize = 11.sp
-                        )
-                    }
-
-                    is UpdateCheckResult.UpToDate -> {
-                        Text(
-                            text = "Streamer v${result.currentVersion} is the latest release on GitHub (Rume2005/Streamer).",
-                            color = BdixColors.TextPrimary,
-                            fontSize = 13.sp
-                        )
-                    }
-
-                    is UpdateCheckResult.Error -> {
-                        Text(
-                            text = result.message,
-                            color = BdixColors.RoseError,
-                            fontSize = 12.5.sp
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            when (result) {
-                is UpdateCheckResult.UpdateAvailable -> {
-                    val downloadTarget = result.apkDownloadUrl ?: result.releasePageUrl
-                    Button(
-                        onClick = {
-                            onOpenUrl(downloadTarget)
-                            onDismiss()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson)
-                    ) {
-                        Text(
-                            text = if (result.apkDownloadUrl != null) "Download APK" else "Open Release",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                is UpdateCheckResult.UpToDate -> {
-                    TextButton(onClick = onDismiss) {
-                        Text("OK", color = BdixColors.CrimsonSoft, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                is UpdateCheckResult.Error -> {
-                    TextButton(onClick = onRetry) {
-                        Text("Retry", color = BdixColors.CrimsonSoft, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        },
-        dismissButton = {
-            when (result) {
-                is UpdateCheckResult.UpdateAvailable -> {
-                    TextButton(onClick = {
-                        onOpenUrl(result.releasePageUrl)
-                        onDismiss()
-                    }) {
-                        Text("GitHub", color = BdixColors.TextSecondary)
-                    }
-                }
-
-                is UpdateCheckResult.UpToDate -> {
-                    TextButton(onClick = {
-                        onOpenUrl(result.releasePageUrl)
-                        onDismiss()
-                    }) {
-                        Text("View Releases", color = BdixColors.TextSecondary)
-                    }
-                }
-
-                is UpdateCheckResult.Error -> {
-                    TextButton(onClick = onDismiss) {
-                        Text("Close", color = BdixColors.TextSecondary)
-                    }
-                }
-            }
-        }
-    )
 }
 
 @Composable
@@ -433,12 +285,10 @@ private fun MeListMenu(
     connectionError: String?,
     isBusySyncing: Boolean,
     isPinging: Boolean,
-    isCheckingUpdate: Boolean,
     refreshRateInfo: RefreshRateInfo,
     settings: AppSettings,
     onPingCircleFtp: () -> Unit,
     onRefreshCircleFtp: () -> Unit,
-    onCheckForUpdate: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenWatchLater: () -> Unit,
     onOpenLiked: () -> Unit,
@@ -584,11 +434,11 @@ private fun MeListMenu(
                         iconTint = BdixColors.Emerald,
                         title = "Downloads",
                         subtitle = if (activeDownloadsCount > 0) {
-                            "$activeDownloadsCount active uncapped download${if (activeDownloadsCount == 1) "" else "s"}"
+                            "$activeDownloadsCount active max-speed download${if (activeDownloadsCount == 1) "" else "s"}"
                         } else if (settings.downloadFolderLabel.isNotBlank()) {
                             "Folder: ${settings.downloadFolderLabel}"
                         } else {
-                            "Uncapped direct downloads to chosen folder"
+                            "Max-speed direct downloads to chosen folder"
                         },
                         badgeCount = downloadsCount,
                         onClick = onOpenDownloads
@@ -647,19 +497,6 @@ private fun MeListMenu(
                         subtitle = "${refreshRateInfo.activeHz}Hz • $themeSummary",
                         badgeCount = null,
                         onClick = onOpenSettings
-                    )
-                    HorizontalDivider(color = BdixColors.SurfaceBorder, modifier = Modifier.padding(horizontal = 16.dp))
-                    MeMenuListRow(
-                        icon = Icons.Default.SystemUpdate,
-                        iconTint = BdixColors.SkyBlue,
-                        title = "Check for Update",
-                        subtitle = if (isCheckingUpdate) {
-                            "Checking GitHub (Rume2005/Streamer)..."
-                        } else {
-                            "Current v${BuildConfig.VERSION_NAME} • Tap to check GitHub"
-                        },
-                        badgeCount = null,
-                        onClick = onCheckForUpdate
                     )
                     HorizontalDivider(color = BdixColors.SurfaceBorder, modifier = Modifier.padding(horizontal = 16.dp))
                     MeMenuListRow(

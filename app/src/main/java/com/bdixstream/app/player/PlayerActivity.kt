@@ -200,9 +200,10 @@ class PlayerActivity : ComponentActivity() {
         val initialPositionMs = intent.getLongExtra(EXTRA_START_POSITION_MS, 0L)
         val qualityBadge = intent.getStringExtra(EXTRA_QUALITY).orEmpty()
 
-        // Uncapped gigabit bandwidth meter so Media3 never throttles bitrate or adaptive tracks on BDIX
+        // Locked gigabit bandwidth estimate (never drops on brief Wi-Fi jitter) so streaming stays at max speed
         val bandwidthMeter = DefaultBandwidthMeter.Builder(this)
             .setInitialBitrateEstimate(1_000_000_000L)
+            .setResetOnNetworkTypeChange(false)
             .build()
 
         val initialSubTracks = runCatching { trackJson.decodeFromString<List<ExternalTrack>>(initialSubTracksJson) }.getOrDefault(emptyList())
@@ -210,6 +211,12 @@ class PlayerActivity : ComponentActivity() {
 
         val httpFactory = OkHttpDataSource.Factory(appContainer.streamingHttpClient)
             .setUserAgent(BdixNetworkFactory.USER_AGENT)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Connection" to "keep-alive",
+                    "Accept-Encoding" to "identity"
+                )
+            )
             .setTransferListener(bandwidthMeter)
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
@@ -234,18 +241,18 @@ class PlayerActivity : ComponentActivity() {
             subtitleDelayMsProvider = { activeSubtitleDelayMs }
         )
 
-        // Uncapped bandwidth load control: ZERO byte ceiling (C.LENGTH_UNSET), 256 KB allocator chunks,
-        // fast 1s startup, and up to 120s read-ahead buffer at full BDIX line speed
+        // Sustained max-throughput load control: ZERO byte ceiling, 512 KB allocator chunks,
+        // continuous 45s–180s read-ahead buffer so network stays saturated without start/stop drops
         val loadControl = DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, 256 * 1024))
+            .setAllocator(DefaultAllocator(true, 512 * 1024))
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 120_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                /* minBufferMs = */ 45_000,
+                /* maxBufferMs = */ 180_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500
             )
             .setTargetBufferBytes(C.LENGTH_UNSET)
-            .setBackBuffer(15_000, true)
+            .setBackBuffer(20_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
