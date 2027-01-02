@@ -61,7 +61,8 @@ object BdixNetworkFactory {
 
     /**
      * Normalizes raw BDIX HTTP/HTTPS/FTP URLs so ExoPlayer & OkHttp never fail on
-     * spaces, square brackets ([1080p]), curly braces, or unescaped Unicode in filenames.
+     * spaces, square brackets ([1080p]), backslashes (\), `#`, filename `?` (e.g.
+     * `Where Is Everybody?.mkv`), curly braces, or unescaped Unicode without double-encoding %XX.
      */
     fun normalizeMediaUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
@@ -71,18 +72,41 @@ object BdixNetworkFactory {
         if (schemeSep <= 0) return trimmed
 
         val scheme = trimmed.substring(0, schemeSep)
-        val afterScheme = trimmed.substring(schemeSep + 3)
+        val afterScheme = trimmed.substring(schemeSep + 3).replace('\\', '/')
         val pathStart = afterScheme.indexOf('/')
-        if (pathStart < 0) return trimmed
+        if (pathStart < 0) return "$scheme://$afterScheme"
 
         val authority = afterScheme.substring(0, pathStart)
         val rest = afterScheme.substring(pathStart)
-        val queryIdx = rest.indexOf('?')
+
+        // Only split `?` as a query string when it looks like a real HTTP query (`?key=val`, `?C=N;O=D`),
+        // NOT when `?` is a literal character inside a filename/folder like `Where Is Everybody?.mkv`!
+        val queryIdx = findRealQueryStart(rest)
         val rawPath = if (queryIdx >= 0) rest.substring(0, queryIdx) else rest
         val query = if (queryIdx >= 0) rest.substring(queryIdx) else ""
 
         val encodedPath = encodePathPreservingPercent(rawPath)
         return "$scheme://$authority$encodedPath$query"
+    }
+
+    private fun findRealQueryStart(pathAndQuery: String): Int {
+        val idx = pathAndQuery.indexOf('?')
+        if (idx < 0) return -1
+        val after = pathAndQuery.substring(idx + 1)
+        if (after.isEmpty()) return -1
+        // If there is a slash after `?` (e.g. `/Show?/Season 1/`) or it ends with a media extension (e.g. `?.mkv`),
+        // the `?` is part of the filename/folder path, NOT an HTTP query!
+        if (after.contains('/')) return -1
+        val afterLower = after.lowercase()
+        val trailingExt = afterLower.substringAfterLast('.', "")
+        if (trailingExt in HttpDirectoryParser.VIDEO_EXTENSIONS ||
+            trailingExt in HttpDirectoryParser.SUBTITLE_EXTENSIONS ||
+            trailingExt in HttpDirectoryParser.AUDIO_EXTENSIONS ||
+            trailingExt in HttpDirectoryParser.IMAGE_EXTENSIONS
+        ) {
+            return -1
+        }
+        return if (after.contains('=')) idx else -1
     }
 
     private fun encodePathPreservingPercent(path: String): String {

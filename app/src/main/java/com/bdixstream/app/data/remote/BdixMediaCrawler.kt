@@ -365,42 +365,91 @@ class BdixMediaCrawler(
         val discoveredSubs = existingSubtitles.toMutableList()
         val discoveredAudio = existingAudioTracks.toMutableList()
 
-        // Step 2: Fast Range 0-1 pre-flight check + redirect follow + Direct IP failover + HTML directory unwrap
+        // Step 2: Fast Range 0-1 pre-flight check + redirect follow + alternate encoding & Direct IP failover + HTML directory unwrap
         val probeClient = streamingClient.newBuilder()
             .connectTimeout(4500, TimeUnit.MILLISECONDS)
             .readTimeout(5500, TimeUnit.MILLISECONDS)
             .build()
 
-        val primaryProbe = probeMediaUrl(probeClient, candidateUrl, discoveredSubs, discoveredAudio)
-        if (primaryProbe.verifiedPlayable) {
-            resolvedUrl = primaryProbe.resolvedUrl
-        } else if (ipFallback != null && ipFallback != candidateUrl) {
-            val fallbackProbe = probeMediaUrl(probeClient, ipFallback, discoveredSubs, discoveredAudio)
-            if (fallbackProbe.verifiedPlayable) {
-                resolvedUrl = fallbackProbe.resolvedUrl
-                alternateUrl = candidateUrl
-            } else {
-                // Keep primary normalized URL + Direct IP fallback so ExoPlayer can still attempt both directly
-                resolvedUrl = primaryProbe.resolvedUrl
-                diagnosticNote = primaryProbe.note ?: fallbackProbe.note
+        val probeCandidates = buildList {
+            add(candidateUrl)
+            buildAlternateEncodedUrl(candidateUrl)?.let { add(it) }
+            buildDecodedParensUrl(candidateUrl)?.let { add(it) }
+            ipFallback?.let { ip ->
+                add(ip)
+                buildAlternateEncodedUrl(ip)?.let { add(it) }
             }
-        } else {
-            resolvedUrl = primaryProbe.resolvedUrl
-            diagnosticNote = primaryProbe.note
+        }.distinct()
+
+        var verified = false
+        for (probeTarget in probeCandidates) {
+            val outcome = probeMediaUrl(probeClient, probeTarget, discoveredSubs, discoveredAudio)
+            if (outcome.verifiedPlayable) {
+                resolvedUrl = outcome.resolvedUrl
+                alternateUrl = probeCandidates.firstOrNull { it != probeTarget && it != resolvedUrl } ?: alternateUrl
+                diagnosticNote = null
+                verified = true
+                break
+            } else if (diagnosticNote == null && outcome.note != null) {
+                diagnosticNote = outcome.note
+                if (probeTarget == candidateUrl) {
+                    resolvedUrl = outcome.resolvedUrl
+                }
+            }
+        }
+        if (!verified && alternateUrl == null) {
+            alternateUrl = probeCandidates.firstOrNull { it != resolvedUrl }
         }
 
-        // Step 3: Real-time parent directory scan on the BDIX HTTP/h5ai server for ALL extra subtitles & audio files
-        val parentTracks = scanHttpParentDirectoryForTracks(resolvedUrl)
+        // Step 3: Real-time parent directory scan on the BDIX HTTP/h5ai server for companion subtitles & audio
+        // Strictly filter to tracks matching THIS video/episode so 36-episode TV folders never flood ExoPlayer!
+        val activeFileName = runCatching {
+            URLDecoder.decode(resolvedUrl.substringAfterLast('/').substringBefore('?').replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(resolvedUrl.substringAfterLast('/'))
+        val parentTracks = scanHttpParentDirectoryForTracks(resolvedUrl, activeFileName)
         discoveredSubs += parentTracks.first
         discoveredAudio += parentTracks.second
+
+        val matchedSubs = HttpDirectoryParser.filterCompanionTracksForVideo(
+            videoFileName = activeFileName,
+            tracks = discoveredSubs.distinctBy { it.url }
+        )
+        val matchedAudios = HttpDirectoryParser.filterCompanionTracksForVideo(
+            videoFileName = activeFileName,
+            tracks = discoveredAudio.distinctBy { it.url }
+        )
 
         ResolvedStream(
             playableUrl = resolvedUrl,
             fallbackUrl = alternateUrl,
-            subtitleTracks = discoveredSubs.distinctBy { it.url },
-            audioTracks = discoveredAudio.distinctBy { it.url },
+            subtitleTracks = matchedSubs,
+            audioTracks = matchedAudios,
             diagnosticNote = diagnosticNote
         )
+    }
+
+    private fun buildAlternateEncodedUrl(url: String): String? {
+        val qIdx = url.indexOf('?')
+        val base = if (qIdx >= 0) url.substring(0, qIdx) else url
+        val query = if (qIdx >= 0) url.substring(qIdx) else ""
+        val alt = base
+            .replace("(", "%28")
+            .replace(")", "%29")
+            .replace("&", "%26")
+            .replace("+", "%2B")
+        val combined = "$alt$query"
+        return combined.takeIf { it != url }
+    }
+
+    private fun buildDecodedParensUrl(url: String): String? {
+        val qIdx = url.indexOf('?')
+        val base = if (qIdx >= 0) url.substring(0, qIdx) else url
+        val query = if (qIdx >= 0) url.substring(qIdx) else ""
+        val alt = base
+            .replace("%28", "(", ignoreCase = true)
+            .replace("%29", ")", ignoreCase = true)
+        val combined = "$alt$query"
+        return combined.takeIf { it != url }
     }
 
     private data class StreamProbeOutcome(
@@ -474,6 +523,17 @@ class BdixMediaCrawler(
                     code == 416 || code == 405 || code == 501 ->
                         StreamProbeOutcome(finalUrl, verifiedPlayable = true)
 
+                    // Some BDIX servers reject Range: bytes=0-1 with 400/500 — verify with HEAD before failing
+                    (code == 400 || code == 500 || code == 503) && !url.endsWith("/") -> {
+                        val headOk = runCatching {
+                            client.newCall(Request.Builder().url(url).head().build()).execute().use { hr ->
+                                hr.code in 200..299 && !hr.header("Content-Type").orEmpty().contains("text/html", true)
+                            }
+                        }.getOrDefault(false)
+                        if (headOk) StreamProbeOutcome(finalUrl, verifiedPlayable = true)
+                        else StreamProbeOutcome(finalUrl, verifiedPlayable = false, note = "Server responded HTTP $code")
+                    }
+
                     else ->
                         StreamProbeOutcome(finalUrl, verifiedPlayable = false, note = "Server responded HTTP $code")
                 }
@@ -494,9 +554,13 @@ class BdixMediaCrawler(
 
     /**
      * Scans the parent directory of an HTTP/h5ai video stream URL (with a short 1.8s timeout)
-     * to discover multiple external `.srt`/`.vtt`/`.ass` subtitles and `.mka`/`.ac3`/`.aac` audio tracks.
+     * to discover companion `.srt`/`.vtt`/`.ass` subtitles and `.mka`/`.ac3`/`.aac` audio tracks
+     * matching the active video/episode.
      */
-    private fun scanHttpParentDirectoryForTracks(videoUrl: String): Pair<List<ExternalTrack>, List<ExternalTrack>> {
+    private fun scanHttpParentDirectoryForTracks(
+        videoUrl: String,
+        activeFileName: String
+    ): Pair<List<ExternalTrack>, List<ExternalTrack>> {
         val parentUrl = videoUrl.substringBeforeLast('/', "")
             .takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
             ?.let { "$it/" } ?: return emptyList<ExternalTrack>() to emptyList()
@@ -517,23 +581,52 @@ class BdixMediaCrawler(
                 HttpDirectoryParser.parseHtmlListing(html, resp.request.url.toString())
             }
         }.getOrDefault(emptyList()).ifEmpty {
-            // Try h5ai POST fallback (DhakaFlix /DHAKA-FLIX-XX/ folders)
-            runCatching {
-                val pathOnly = URI(parentUrl).rawPath ?: "/"
-                val h5aiRoot = computeH5aiApiRoot(parentUrl)
-                val payload = """{"action":"get","items":{"href":"$pathOnly","what":1}}"""
-                    .toRequestBody("application/json; charset=utf-8".toMediaType())
-                val req = Request.Builder().url(h5aiRoot).post(payload).build()
-                fastClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) emptyList()
-                    else HttpDirectoryParser.parseH5aiJson(BdixServerScanner.readCappedString(resp.body, 200 * 1024), parentUrl)
-                }
-            }.getOrDefault(emptyList())
+            fetchH5aiEntries(fastClient, parentUrl, 200 * 1024)
         }
 
-        val subs = entries.filter { it.isSubtitle }.map { HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url) }
-        val audios = entries.filter { it.isAudio }.map { HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url) }
+        val subs = HttpDirectoryParser.filterCompanionTracksForVideo(
+            videoFileName = activeFileName,
+            tracks = entries.filter { it.isSubtitle }.map { HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url) }
+        )
+        val audios = HttpDirectoryParser.filterCompanionTracksForVideo(
+            videoFileName = activeFileName,
+            tracks = entries.filter { it.isAudio }.map { HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url) }
+        )
         return subs to audios
+    }
+
+    private fun fetchH5aiEntries(
+        client: OkHttpClient,
+        dirUrl: String,
+        maxBytes: Int
+    ): List<DirectoryEntry> {
+        val uri = runCatching { URI(dirUrl) }.getOrNull() ?: return emptyList()
+        val origin = "${uri.scheme}://${uri.authority}"
+        val rawPath = uri.rawPath?.ifBlank { "/" } ?: "/"
+        val decodedPath = runCatching { URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8") }.getOrDefault(rawPath)
+        val encodedParensPath = rawPath.replace("(", "%28").replace(")", "%29")
+        val pathVariants = listOf(rawPath, encodedParensPath, decodedPath).distinct()
+        val endpoints = listOf(computeH5aiApiRoot(dirUrl), dirUrl, "$origin/").distinct()
+
+        for (endpoint in endpoints) {
+            for (pathVariant in pathVariants) {
+                val escapedPath = pathVariant.replace("\\", "\\\\").replace("\"", "\\\"")
+                val payload = """{"action":"get","items":{"href":"$escapedPath","what":1}}"""
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val found = runCatching {
+                    val req = Request.Builder().url(endpoint).post(payload).build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) emptyList()
+                        else HttpDirectoryParser.parseH5aiJson(
+                            BdixServerScanner.readCappedString(resp.body, maxBytes),
+                            dirUrl
+                        )
+                    }
+                }.getOrDefault(emptyList())
+                if (found.isNotEmpty()) return found
+            }
+        }
+        return emptyList()
     }
 
     private fun scanFtpParentDirectoryForTracks(ftpUrl: String): Pair<List<ExternalTrack>, List<ExternalTrack>> {
@@ -580,8 +673,8 @@ class BdixMediaCrawler(
     /**
      * Live on-demand Direct Link folder browser backing the top-left 3-line "More" menu:
      * Fetches ONLY the single requested folder on `*.circleftp.net` (with automatic `15.1.x.x`
-     * direct IP failover & optional alternate path), excludes Games/Software folders, and returns
-     * sorted folders + playable video files + subtitles/audio in that folder with ZERO DB bloat!
+     * direct IP + vHost failover, multi-endpoint h5ai JSON fallback, and optional alternate path),
+     * excludes Games/Software folders, and returns sorted folders + playable video files + subtitles/audio!
      */
     suspend fun browseDirectLinkDirectory(
         url: String,
@@ -592,22 +685,36 @@ class BdixMediaCrawler(
             .readTimeout(15, TimeUnit.SECONDS)
             .build()
 
+        val primaryNorm = BdixNetworkFactory.normalizeMediaUrl(if (url.endsWith("/")) url else "$url/")
+        val originalHost = runCatching { URI(primaryNorm).host }.getOrNull()
+
         val candidates = buildList {
-            val primary = BdixNetworkFactory.normalizeMediaUrl(if (url.endsWith("/")) url else "$url/")
-            add(primary)
-            CircleFtpApi.toDirectIpUrl(primary)?.let { add(BdixNetworkFactory.normalizeMediaUrl(it)) }
+            add(primaryNorm to null)
+            // Alternate encoding variants for servers expecting `%28/%29/%26/%2B` vs literal `(` / `)`
+            buildAlternateEncodedUrl(primaryNorm)?.let { add(it to null) }
+            buildDecodedParensUrl(primaryNorm)?.let { add(it to null) }
+            CircleFtpApi.toDirectIpUrl(primaryNorm)?.let { ipUrl ->
+                val normIp = BdixNetworkFactory.normalizeMediaUrl(ipUrl)
+                add(normIp to null)
+                if (!originalHost.isNullOrBlank() && !normIp.contains(originalHost, ignoreCase = true)) {
+                    add(normIp to originalHost)
+                }
+            }
             if (!fallbackUrl.isNullOrBlank()) {
                 val fb = BdixNetworkFactory.normalizeMediaUrl(if (fallbackUrl.endsWith("/")) fallbackUrl else "$fallbackUrl/")
-                add(fb)
-                CircleFtpApi.toDirectIpUrl(fb)?.let { add(BdixNetworkFactory.normalizeMediaUrl(it)) }
+                add(fb to null)
+                CircleFtpApi.toDirectIpUrl(fb)?.let { add(BdixNetworkFactory.normalizeMediaUrl(it) to null) }
             }
         }.distinct()
 
         var lastError: String? = null
-        for (candidate in candidates) {
+        for ((candidate, hostHeaderOverride) in candidates) {
             try {
-                val req = Request.Builder().url(candidate).get().build()
-                client.newCall(req).execute().use { resp ->
+                val reqBuilder = Request.Builder().url(candidate).get()
+                if (!hostHeaderOverride.isNullOrBlank()) {
+                    reqBuilder.header("Host", hostHeaderOverride)
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         lastError = "Server responded HTTP ${resp.code}"
                         return@use
@@ -619,20 +726,9 @@ class BdixMediaCrawler(
                         return@use
                     }
                     var entries = HttpDirectoryParser.parseHtmlListing(html, finalUrl)
-                    if (entries.isEmpty() && HttpDirectoryParser.isH5aiHtml(html)) {
-                        val pathOnly = runCatching { URI(finalUrl).rawPath }.getOrNull()?.ifBlank { "/" } ?: "/"
-                        val h5aiRoot = computeH5aiApiRoot(finalUrl)
-                        val payload = """{"action":"get","items":{"href":"$pathOnly","what":1}}"""
-                            .toRequestBody("application/json; charset=utf-8".toMediaType())
-                        val postReq = Request.Builder().url(h5aiRoot).post(payload).build()
-                        client.newCall(postReq).execute().use { pResp ->
-                            if (pResp.isSuccessful) {
-                                entries = HttpDirectoryParser.parseH5aiJson(
-                                    BdixServerScanner.readCappedString(pResp.body, 8 * 1024 * 1024),
-                                    finalUrl
-                                )
-                            }
-                        }
+                    if (entries.none { it.isDirectory || it.isVideo } && HttpDirectoryParser.isH5aiHtml(html)) {
+                        val h5aiEntries = fetchH5aiEntries(client, finalUrl, 8 * 1024 * 1024)
+                        if (h5aiEntries.isNotEmpty()) entries = h5aiEntries
                     }
 
                     val filtered = entries.filterNot {
@@ -646,6 +742,12 @@ class BdixMediaCrawler(
                         .map { HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url) }
                     val audios = filtered.filter { it.isAudio }
                         .map { HttpDirectoryParser.buildExternalAudioTrack(it.name, it.url) }
+
+                    // If we got a valid HTML response with zero entries on a candidate, try next candidate before giving up
+                    if (folders.isEmpty() && videos.isEmpty() && candidates.size > 1 && candidate != candidates.last().first) {
+                        lastError = "No playable folders or files listed"
+                        return@use
+                    }
 
                     return@withContext DirectLinkListingResult(
                         resolvedUrl = finalUrl,

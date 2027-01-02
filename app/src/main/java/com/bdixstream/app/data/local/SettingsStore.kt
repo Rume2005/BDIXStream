@@ -11,6 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.DynamicColorSchemeOption
+import com.bdixstream.app.data.model.SubtitleBackgroundStyle
+import com.bdixstream.app.data.model.SubtitleSizePreset
+import com.bdixstream.app.data.model.SubtitleTextColorOption
 import com.bdixstream.app.data.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -36,6 +39,11 @@ class SettingsStore(private val context: Context) {
         val DYNAMIC_COLOR_OPTION = stringPreferencesKey("dynamic_color_option")
         val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
         val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
+        val SUBTITLE_TEXT_COLOR = stringPreferencesKey("subtitle_text_color")
+        val SUBTITLE_BG_STYLE = stringPreferencesKey("subtitle_bg_style")
+        val SUBTITLE_SIZE_PRESET = stringPreferencesKey("subtitle_size_preset")
+        val SUBTITLE_EDGE_SHADOW = booleanPreferencesKey("subtitle_edge_shadow")
+        val SUBTITLE_BOTTOM_PCT = floatPreferencesKey("subtitle_bottom_pct")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -45,6 +53,15 @@ class SettingsStore(private val context: Context) {
         val dynamicColor = prefs[Keys.DYNAMIC_COLOR_OPTION]?.let { raw ->
             runCatching { DynamicColorSchemeOption.valueOf(raw) }.getOrNull()
         } ?: DynamicColorSchemeOption.CRIMSON_CINEMA
+        val subTextColor = prefs[Keys.SUBTITLE_TEXT_COLOR]?.let { raw ->
+            runCatching { SubtitleTextColorOption.valueOf(raw) }.getOrNull()
+        } ?: SubtitleTextColorOption.WHITE
+        val subBgStyle = prefs[Keys.SUBTITLE_BG_STYLE]?.let { raw ->
+            runCatching { SubtitleBackgroundStyle.valueOf(raw) }.getOrNull()
+        } ?: SubtitleBackgroundStyle.DARK
+        val subSizePreset = prefs[Keys.SUBTITLE_SIZE_PRESET]?.let { raw ->
+            runCatching { SubtitleSizePreset.valueOf(raw) }.getOrNull()
+        } ?: SubtitleSizePreset.M
 
         AppSettings(
             omdbApiKey = prefs[Keys.OMDB_API_KEY] ?: "",
@@ -62,7 +79,12 @@ class SettingsStore(private val context: Context) {
             dynamicThemeEnabled = prefs[Keys.DYNAMIC_THEME_ENABLED] ?: false,
             dynamicColorOption = dynamicColor,
             downloadTreeUri = prefs[Keys.DOWNLOAD_TREE_URI] ?: "",
-            downloadFolderLabel = prefs[Keys.DOWNLOAD_FOLDER_LABEL] ?: ""
+            downloadFolderLabel = prefs[Keys.DOWNLOAD_FOLDER_LABEL] ?: "",
+            subtitleTextColor = subTextColor,
+            subtitleBackgroundStyle = subBgStyle,
+            subtitleSizePreset = subSizePreset,
+            subtitleEdgeShadow = prefs[Keys.SUBTITLE_EDGE_SHADOW] ?: true,
+            subtitleBottomPct = (prefs[Keys.SUBTITLE_BOTTOM_PCT] ?: 8f).coerceIn(0f, 100f)
         )
     }
 
@@ -88,6 +110,11 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.DYNAMIC_COLOR_OPTION] = updated.dynamicColorOption.name
             prefs[Keys.DOWNLOAD_TREE_URI] = updated.downloadTreeUri
             prefs[Keys.DOWNLOAD_FOLDER_LABEL] = updated.downloadFolderLabel
+            prefs[Keys.SUBTITLE_TEXT_COLOR] = updated.subtitleTextColor.name
+            prefs[Keys.SUBTITLE_BG_STYLE] = updated.subtitleBackgroundStyle.name
+            prefs[Keys.SUBTITLE_SIZE_PRESET] = updated.subtitleSizePreset.name
+            prefs[Keys.SUBTITLE_EDGE_SHADOW] = updated.subtitleEdgeShadow
+            prefs[Keys.SUBTITLE_BOTTOM_PCT] = updated.subtitleBottomPct.coerceIn(0f, 100f)
         }
     }
 }

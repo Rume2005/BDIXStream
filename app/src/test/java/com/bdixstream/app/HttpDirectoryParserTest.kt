@@ -63,4 +63,62 @@ class HttpDirectoryParserTest {
         assertEquals("Hawa (2022).mkv", entries[1].name)
         assertEquals(2450000000L, entries[1].sizeBytes)
     }
+
+    @Test
+    fun parsesFtp11TwilightZoneSpecialCharsDottedFoldersAndFiltersEpisodeSubtitles() {
+        // 1. Filenames with `?`, `#`, and Windows `\` must encode cleanly instead of splitting as HTTP query!
+        val normQuestion = com.bdixstream.app.data.remote.BdixNetworkFactory.normalizeMediaUrl(
+            "http://ftp11.circleftp.net/FILE/The Twilight Zone (1959)/Season 1/S01E01 - Where Is Everybody?.mkv"
+        )
+        assertEquals(
+            "http://ftp11.circleftp.net/FILE/The%20Twilight%20Zone%20(1959)/Season%201/S01E01%20-%20Where%20Is%20Everybody%3F.mkv",
+            normQuestion
+        )
+        // Real query parameters (`?page=2`) are still preserved
+        val normRealQuery = com.bdixstream.app.data.remote.BdixNetworkFactory.normalizeMediaUrl(
+            "http://new.circleftp.net:5000/api/posts?searchTerm=Twilight&page=1"
+        )
+        assertEquals("http://new.circleftp.net:5000/api/posts?searchTerm=Twilight&page=1", normRealQuery)
+
+        // 2. HTML directory listing on FTP 11: dotted folder without trailing `/`, `?` in filename, `.avi`, binary `.sub` excluded
+        val html = """
+            <html><head><title>Index of /FILE/English &amp; Foreign TV Series/The Twilight Zone (1959)/</title></head>
+            <body>
+            <a href="/FILE/English &amp; Foreign TV Series/">Parent Directory</a>
+            <a href="The.Twilight.Zone.1959.Season.1">The.Twilight.Zone.1959.Season.1</a>
+            <a href="S01E01 - Where Is Everybody?.mkv">S01E01 - Where Is Everybody?.mkv</a>  680 MB
+            <a href="S01E02 - One for the Angels.avi">S01E02 - One for the Angels.avi</a>  350 MB
+            <a href="S01E01 - Where Is Everybody?.srt">S01E01 - Where Is Everybody?.srt</a>  48 KB
+            <a href="S01E01 - Where Is Everybody?.sub">S01E01 - Where Is Everybody?.sub</a>  2.1 MB
+            <a href="S01E02 - One for the Angels.srt">S01E02 - One for the Angels.srt</a>  45 KB
+            <a href="S01E03 - Mr. Denton on Doomsday.srt">S01E03 - Mr. Denton on Doomsday.srt</a>  44 KB
+            </body></html>
+        """.trimIndent()
+
+        val entries = HttpDirectoryParser.parseHtmlListing(
+            html,
+            "http://ftp11.circleftp.net/FILE/English%20%26%20Foreign%20TV%20Series/The%20Twilight%20Zone%20(1959)/"
+        )
+        val folders = entries.filter { it.isDirectory }
+        val videos = entries.filter { it.isVideo }
+        val subs = entries.filter { it.isSubtitle }
+
+        assertEquals(1, folders.size)
+        assertEquals("The.Twilight.Zone.1959.Season.1", folders[0].name)
+        assertTrue(folders[0].url.endsWith("/"))
+
+        assertEquals(2, videos.size)
+        assertTrue(videos[0].url.endsWith("S01E01%20-%20Where%20Is%20Everybody%3F.mkv"))
+        assertTrue(videos[1].name.endsWith(".avi"))
+
+        // Binary VobSub `.sub` must be excluded; only the 3 `.srt` files remain
+        assertEquals(3, subs.size)
+        assertTrue(subs.none { it.name.endsWith(".sub") })
+
+        // Playing S01E01 must ONLY attach S01E01's `.srt` instead of all 3 episodes' subtitles!
+        val allTracks = subs.map { HttpDirectoryParser.buildExternalSubtitleTrack(it.name, it.url) }
+        val filteredForEp1 = HttpDirectoryParser.filterCompanionTracksForVideo(videos[0].name, allTracks)
+        assertEquals(1, filteredForEp1.size)
+        assertTrue(filteredForEp1[0].url.contains("S01E01"))
+    }
 }

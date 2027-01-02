@@ -128,6 +128,42 @@ enum class DynamicColorSchemeOption(
     WALLPAPER("Material You", 0xFF3B82F6, 0xFF60A5FA, 0xFF10B981)
 }
 
+@Serializable
+enum class SubtitleBackgroundStyle(
+    val label: String,
+    val detail: String,
+    val argbColor: Int
+) {
+    SOLID_BLACK("Solid Black", "100%", 0xFF000000.toInt()),
+    DARK("Dark", "50%", 0x80000000.toInt()),
+    LIGHT("Light", "25%", 0x40000000.toInt()),
+    NONE("None", "0%", 0x00000000)
+}
+
+@Serializable
+enum class SubtitleSizePreset(
+    val label: String,
+    val scale: Float
+) {
+    S("S", 0.75f),
+    M("M", 1.00f),
+    L("L", 1.25f),
+    XL("XL", 1.55f),
+    XXL("XXL", 1.90f)
+}
+
+@Serializable
+enum class SubtitleTextColorOption(
+    val label: String,
+    val argbColor: Int
+) {
+    WHITE("White", 0xFFFFFFFF.toInt()),
+    YELLOW("Yellow", 0xFFFFD600.toInt()),
+    CYAN("Cyan", 0xFF00E5FF.toInt()),
+    GREEN("Green", 0xFF4ADE80.toInt()),
+    ORANGE("Orange", 0xFFFF8A3D.toInt())
+}
+
 @Immutable
 data class AppSettings(
     val omdbApiKey: String = "",
@@ -147,7 +183,13 @@ data class AppSettings(
     val dynamicColorOption: DynamicColorSchemeOption = DynamicColorSchemeOption.CRIMSON_CINEMA,
     /** Persisted SAF tree URI selected by the user for direct uncapped CircleFTP downloads */
     val downloadTreeUri: String = "",
-    val downloadFolderLabel: String = ""
+    val downloadFolderLabel: String = "",
+    /** Persisted Subtitle Styling preferences */
+    val subtitleTextColor: SubtitleTextColorOption = SubtitleTextColorOption.WHITE,
+    val subtitleBackgroundStyle: SubtitleBackgroundStyle = SubtitleBackgroundStyle.DARK,
+    val subtitleSizePreset: SubtitleSizePreset = SubtitleSizePreset.M,
+    val subtitleEdgeShadow: Boolean = true,
+    val subtitleBottomPct: Float = 8f
 )
 
 enum class DownloadStatus(val label: String) {

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -100,12 +101,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -143,16 +147,21 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import androidx.media3.extractor.mp4.Mp4Extractor
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import com.bdixstream.app.BdixStreamApplication
 import com.bdixstream.app.data.local.EpisodeEntity
 import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.ExternalTrack
+import com.bdixstream.app.data.model.SubtitleBackgroundStyle
+import com.bdixstream.app.data.model.SubtitleSizePreset
+import com.bdixstream.app.data.model.SubtitleTextColorOption
 import com.bdixstream.app.data.model.ThemeMode
 import com.bdixstream.app.data.remote.BdixNetworkFactory
 import com.bdixstream.app.ui.DisplayRefreshRateHelper
@@ -224,16 +233,17 @@ class PlayerActivity : ComponentActivity() {
             .setConstantBitrateSeekingEnabled(true)
             .setConstantBitrateSeekingAlwaysEnabled(true)
             .setMp4ExtractorFlags(Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
+            .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
             .setTsExtractorFlags(
                 DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
                     DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
             )
-            .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 4)
+            .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 8)
 
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
         // Official 16 KB FFmpeg audio decoder (EAC3 5.1 / E-AC-3 JOC / AC3 / DTS / TrueHD)
-        // + 5.1->Stereo downmix + 3x loud boost + real-time SubtitleSyncRenderer
+        // + 5.1->Stereo downmix + up to 5x loud boost + real-time SubtitleSyncRenderer
         val volumeBoostProcessor = VolumeBoostAudioProcessor(VolumeBoostAudioProcessor.DEFAULT_GAIN)
         val renderersFactory = BdixRenderersFactory(
             context = this,
@@ -274,6 +284,7 @@ class PlayerActivity : ComponentActivity() {
                 .build()
         }
 
+        // SeekParameters.EXACT prevents long-GOP (20s+) HEVC/AV1/CAM rips from snapping +10s backward
         val player = ExoPlayer.Builder(this, renderersFactory)
             .setTrackSelector(trackSelector)
             .setBandwidthMeter(bandwidthMeter)
@@ -281,7 +292,7 @@ class PlayerActivity : ComponentActivity() {
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .build().apply {
-                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                setSeekParameters(SeekParameters.EXACT)
             }
 
         exoPlayer = player
@@ -299,14 +310,32 @@ class PlayerActivity : ComponentActivity() {
                 var showCastSheet by remember { mutableStateOf(false) }
                 var audioBoostGain by remember { mutableFloatStateOf(volumeBoostProcessor.getGain()) }
                 var subtitleDelayMsState by remember { mutableLongStateOf(0L) }
-                var subtitleBottomPct by remember { mutableFloatStateOf(8f) }
-                var subtitleTextScale by remember { mutableFloatStateOf(1.0f) }
+                var subtitleBottomPct by remember { mutableFloatStateOf(prefs.subtitleBottomPct) }
+                var subtitleTextColor by remember { mutableStateOf(prefs.subtitleTextColor) }
+                var subtitleBackgroundStyle by remember { mutableStateOf(prefs.subtitleBackgroundStyle) }
+                var subtitleSizePreset by remember { mutableStateOf(prefs.subtitleSizePreset) }
+                var subtitleEdgeShadow by remember { mutableStateOf(prefs.subtitleEdgeShadow) }
+
+                LaunchedEffect(
+                    prefs.subtitleTextColor,
+                    prefs.subtitleBackgroundStyle,
+                    prefs.subtitleSizePreset,
+                    prefs.subtitleEdgeShadow,
+                    prefs.subtitleBottomPct
+                ) {
+                    subtitleTextColor = prefs.subtitleTextColor
+                    subtitleBackgroundStyle = prefs.subtitleBackgroundStyle
+                    subtitleSizePreset = prefs.subtitleSizePreset
+                    subtitleEdgeShadow = prefs.subtitleEdgeShadow
+                    subtitleBottomPct = prefs.subtitleBottomPct
+                }
 
                 var displayTitle by remember { mutableStateOf(initialTitle) }
                 var displaySubtitle by remember { mutableStateOf(initialSubtitleText) }
                 var activeStreamUrl by remember { mutableStateOf(initialStreamUrl) }
                 var resolvedPlayableUrl by remember { mutableStateOf(initialStreamUrl) }
                 var fallbackStreamUrl by remember { mutableStateOf<String?>(null) }
+                var usedNoSubsFallbackForCurrent by remember { mutableStateOf(false) }
                 var usedFallbackForCurrent by remember { mutableStateOf(false) }
                 var ftpSubtitles by remember { mutableStateOf(initialSubTracks) }
                 var ftpAudioTracks by remember { mutableStateOf(initialAudioTracks) }
@@ -440,6 +469,7 @@ class PlayerActivity : ComponentActivity() {
                 ) {
                     scope.launch {
                         customError = null
+                        usedNoSubsFallbackForCurrent = false
                         usedFallbackForCurrent = false
                         fallbackStreamUrl = null
                         resolvingStatus = "Connecting to CircleFTP / BDIX stream..."
@@ -540,23 +570,23 @@ class PlayerActivity : ComponentActivity() {
                     title = displayTitle,
                     subtitle = displaySubtitle,
                     quality = qualityBadge,
+                    activeStreamKey = resolvedPlayableUrl,
                     resolvingStatus = resolvingStatus,
                     externalError = customError,
                     isCastConnected = castState.connectedDevice != null,
                     audioBoostGain = audioBoostGain,
                     subtitleDelayMs = subtitleDelayMsState,
                     subtitleBottomPct = subtitleBottomPct,
-                    subtitleTextScale = subtitleTextScale,
+                    subtitleTextColor = subtitleTextColor,
+                    subtitleBackgroundStyle = subtitleBackgroundStyle,
+                    subtitleSizePreset = subtitleSizePreset,
+                    subtitleEdgeShadow = subtitleEdgeShadow,
                     ftpAudioTracks = ftpAudioTracks,
                     ftpSubtitleTracks = ftpSubtitles,
                     selectedExternalAudioUrl = selectedExternalAudio?.url,
                     nextEpisode = nextEpisode,
                     onCycleAudioBoost = {
-                        val nextGain = when {
-                            audioBoostGain >= 2.9f -> 1.0f
-                            audioBoostGain < 1.5f -> 2.0f
-                            else -> 3.0f
-                        }
+                        val nextGain = PlayerSeekHelper.nextAudioBoostGain(audioBoostGain)
                         volumeBoostProcessor.setGain(nextGain)
                         audioBoostGain = nextGain
                         nextGain
@@ -572,10 +602,35 @@ class PlayerActivity : ComponentActivity() {
                         }
                     },
                     onSubtitleBottomPctChange = { pct ->
-                        subtitleBottomPct = pct.coerceIn(0f, 100f)
+                        val clamped = pct.coerceIn(0f, 100f)
+                        subtitleBottomPct = clamped
+                        scope.launch {
+                            appContainer.settingsStore.updateSettings { it.copy(subtitleBottomPct = clamped) }
+                        }
                     },
-                    onSubtitleTextScaleChange = { scale ->
-                        subtitleTextScale = scale.coerceIn(0.6f, 2.0f)
+                    onSubtitleTextColorChange = { colorOpt ->
+                        subtitleTextColor = colorOpt
+                        scope.launch {
+                            appContainer.settingsStore.updateSettings { it.copy(subtitleTextColor = colorOpt) }
+                        }
+                    },
+                    onSubtitleBackgroundStyleChange = { bgStyle ->
+                        subtitleBackgroundStyle = bgStyle
+                        scope.launch {
+                            appContainer.settingsStore.updateSettings { it.copy(subtitleBackgroundStyle = bgStyle) }
+                        }
+                    },
+                    onSubtitleSizePresetChange = { preset ->
+                        subtitleSizePreset = preset
+                        scope.launch {
+                            appContainer.settingsStore.updateSettings { it.copy(subtitleSizePreset = preset) }
+                        }
+                    },
+                    onSubtitleEdgeShadowChange = { shadowOn ->
+                        subtitleEdgeShadow = shadowOn
+                        scope.launch {
+                            appContainer.settingsStore.updateSettings { it.copy(subtitleEdgeShadow = shadowOn) }
+                        }
                     },
                     onPickLocalAudio = {
                         localAudioPicker.launch(arrayOf("*/*"))
@@ -584,20 +639,35 @@ class PlayerActivity : ComponentActivity() {
                         localSubtitlePicker.launch(arrayOf("*/*"))
                     },
                     onTryFallbackStream = {
-                        val alt = fallbackStreamUrl
-                        if (!usedFallbackForCurrent && !alt.isNullOrBlank() && alt != resolvedPlayableUrl) {
-                            usedFallbackForCurrent = true
-                            resolvedPlayableUrl = alt
-                            val curPos = player.currentPosition.coerceAtLeast(0L)
-                            loadPlayerSource(
-                                videoUrl = alt,
-                                subs = ftpSubtitles,
-                                externalAudioTrack = null,
-                                resumeMs = curPos
-                            )
-                            true
-                        } else {
-                            false
+                        val curPos = player.currentPosition.coerceAtLeast(0L)
+                        when {
+                            // Stage 1: If companion FTP subtitles/external audio broke ExoPlayer, retry clean video stream first
+                            !usedNoSubsFallbackForCurrent && (ftpSubtitles.isNotEmpty() || selectedExternalAudio != null) -> {
+                                usedNoSubsFallbackForCurrent = true
+                                loadPlayerSource(
+                                    videoUrl = resolvedPlayableUrl,
+                                    subs = emptyList(),
+                                    externalAudioTrack = null,
+                                    resumeMs = curPos
+                                )
+                                "Retrying stream without external subtitle..."
+                            }
+
+                            // Stage 2: Switch to alternate encoded path or CircleFTP Direct IP fallback
+                            !usedFallbackForCurrent && !fallbackStreamUrl.isNullOrBlank() && fallbackStreamUrl != resolvedPlayableUrl -> {
+                                val alt = fallbackStreamUrl!!
+                                usedFallbackForCurrent = true
+                                resolvedPlayableUrl = alt
+                                loadPlayerSource(
+                                    videoUrl = alt,
+                                    subs = if (usedNoSubsFallbackForCurrent) emptyList() else ftpSubtitles,
+                                    externalAudioTrack = null,
+                                    resumeMs = curPos
+                                )
+                                "Switching to CircleFTP alternate link..."
+                            }
+
+                            else -> null
                         }
                     },
                     onSelectExternalAudio = { extAudio ->
@@ -822,13 +892,17 @@ private fun BdixCinemaPlayerScreen(
     title: String,
     subtitle: String,
     quality: String,
+    activeStreamKey: String,
     resolvingStatus: String?,
     externalError: String?,
     isCastConnected: Boolean,
     audioBoostGain: Float,
     subtitleDelayMs: Long,
     subtitleBottomPct: Float,
-    subtitleTextScale: Float,
+    subtitleTextColor: SubtitleTextColorOption,
+    subtitleBackgroundStyle: SubtitleBackgroundStyle,
+    subtitleSizePreset: SubtitleSizePreset,
+    subtitleEdgeShadow: Boolean,
     ftpAudioTracks: List<ExternalTrack>,
     ftpSubtitleTracks: List<ExternalTrack>,
     selectedExternalAudioUrl: String?,
@@ -836,10 +910,13 @@ private fun BdixCinemaPlayerScreen(
     onCycleAudioBoost: () -> Float,
     onAdjustSubtitleDelay: (Long) -> Unit,
     onSubtitleBottomPctChange: (Float) -> Unit,
-    onSubtitleTextScaleChange: (Float) -> Unit,
+    onSubtitleTextColorChange: (SubtitleTextColorOption) -> Unit,
+    onSubtitleBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit,
+    onSubtitleSizePresetChange: (SubtitleSizePreset) -> Unit,
+    onSubtitleEdgeShadowChange: (Boolean) -> Unit,
     onPickLocalAudio: () -> Unit,
     onPickLocalSubtitle: () -> Unit,
-    onTryFallbackStream: () -> Boolean,
+    onTryFallbackStream: () -> String?,
     onSelectExternalAudio: (ExternalTrack?) -> Unit,
     onBack: () -> Unit,
     onRetry: () -> Unit,
@@ -858,6 +935,11 @@ private fun BdixCinemaPlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
+    var isStreamReady by remember { mutableStateOf(false) }
+    var isPlayerSeekable by remember { mutableStateOf(true) }
+    var seekFailedDetected by remember { mutableStateOf(false) }
+    var pendingForwardOriginMs by remember { mutableLongStateOf(-1L) }
+    var pendingForwardRequestedAtMs by remember { mutableLongStateOf(0L) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -881,9 +963,21 @@ private fun BdixCinemaPlayerScreen(
     var hudMessage by remember { mutableStateOf<String?>(null) }
     var hudIsBrightness by remember { mutableStateOf(false) }
 
+    val canSeek = isPlayerSeekable && !seekFailedDetected
     val displayError = externalError ?: playerError
     val latestTryFallback by rememberUpdatedState(onTryFallbackStream)
     val latestLocked by rememberUpdatedState(isLocked)
+    val latestCanSeek by rememberUpdatedState(canSeek)
+    val latestSeekFailed by rememberUpdatedState(seekFailedDetected)
+
+    // Reset seek capability detector whenever switching streams / episodes
+    LaunchedEffect(activeStreamKey) {
+        seekFailedDetected = false
+        isStreamReady = false
+        isPlayerSeekable = true
+        pendingForwardOriginMs = -1L
+        pendingForwardRequestedAtMs = 0L
+    }
 
     // Block system Back button while player is locked
     BackHandler(enabled = isLocked) {
@@ -892,15 +986,41 @@ private fun BdixCinemaPlayerScreen(
         hudMessage = "Player locked • Slide to unlock"
     }
 
-    fun seekByDelta(deltaMs: Long) {
+    fun refreshSeekability(failedFlag: Boolean = latestSeekFailed) {
+        val readyNow = player.playbackState == Player.STATE_READY || !player.currentTimeline.isEmpty
+        if (readyNow) {
+            isStreamReady = true
+            isPlayerSeekable = PlayerSeekHelper.isMediaSeekable(
+                isCurrentMediaItemSeekable = player.isCurrentMediaItemSeekable,
+                canSeekCommand = player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
+                isLive = player.isCurrentMediaItemLive,
+                seekFailedDetected = failedFlag
+            )
+        }
+    }
+
+    fun seekByDelta(deltaMs: Long): Boolean {
+        if (!latestCanSeek) {
+            hudIsBrightness = false
+            hudMessage = "Seek unavailable for this video"
+            return false
+        }
+        val originPos = player.currentPosition.coerceAtLeast(0L)
         val rawDur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
         val target = PlayerSeekHelper.computeTargetPositionMs(
-            currentPositionMs = player.currentPosition,
+            currentPositionMs = originPos,
             durationMs = rawDur,
             deltaMs = deltaMs
         )
+        if (deltaMs > 0L && originPos >= 4_000L && target >= originPos + 8_000L) {
+            pendingForwardOriginMs = originPos
+            pendingForwardRequestedAtMs = System.currentTimeMillis()
+        } else {
+            pendingForwardOriginMs = -1L
+        }
         player.seekTo(target)
         currentPosMs = target
+        return true
     }
 
     DisposableEffect(player) {
@@ -911,9 +1031,11 @@ private fun BdixCinemaPlayerScreen(
                 isBuffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
                     playerError = null
+                    isStreamReady = true
                     val d = player.duration
                     if (d != C.TIME_UNSET && d > 0L) durationMs = d
                     currentPosMs = player.currentPosition.coerceAtLeast(0L)
+                    refreshSeekability()
                 }
             }
 
@@ -922,6 +1044,19 @@ private fun BdixCinemaPlayerScreen(
                 if (d != C.TIME_UNSET && d > 0L) {
                     durationMs = d
                 }
+                if (!timeline.isEmpty) {
+                    refreshSeekability()
+                }
+            }
+
+            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                refreshSeekability()
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                seekFailedDetected = false
+                pendingForwardOriginMs = -1L
+                refreshSeekability(failedFlag = false)
             }
 
             override fun onPositionDiscontinuity(
@@ -941,11 +1076,12 @@ private fun BdixCinemaPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (latestTryFallback()) {
+                val fallbackMsg = latestTryFallback()
+                if (fallbackMsg != null) {
                     isBuffering = true
                     playerError = null
                     hudIsBrightness = false
-                    hudMessage = "Switching to CircleFTP Direct IP..."
+                    hudMessage = fallbackMsg
                     return
                 }
                 isBuffering = false
@@ -969,10 +1105,31 @@ private fun BdixCinemaPlayerScreen(
     LaunchedEffect(player) {
         while (true) {
             if (!isScrubbing) {
-                currentPosMs = player.currentPosition.coerceAtLeast(0L)
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                currentPosMs = pos
                 val d = player.duration
                 if (d != C.TIME_UNSET && d > 0L) {
                     durationMs = d
+                }
+                if (player.playbackState == Player.STATE_READY) {
+                    refreshSeekability()
+                    // Runtime snap-back check: detect servers that ignore HTTP Range and restart from 00:00
+                    val origin = pendingForwardOriginMs
+                    if (origin >= 4_000L && player.isPlaying) {
+                        val elapsed = System.currentTimeMillis() - pendingForwardRequestedAtMs
+                        when {
+                            elapsed >= 1_600L && pos < 2_500L -> {
+                                pendingForwardOriginMs = -1L
+                                seekFailedDetected = true
+                                isPlayerSeekable = false
+                                hudIsBrightness = false
+                                hudMessage = "Forward/Backward unavailable for this video"
+                            }
+                            pos >= origin + 2_000L || elapsed >= 5_000L -> {
+                                pendingForwardOriginMs = -1L
+                            }
+                        }
+                    }
                 }
             }
             delay(400L)
@@ -995,7 +1152,7 @@ private fun BdixCinemaPlayerScreen(
 
     LaunchedEffect(hudMessage) {
         if (hudMessage != null) {
-            delay(1_100L)
+            delay(1_200L)
             hudMessage = null
         }
     }
@@ -1028,23 +1185,30 @@ private fun BdixCinemaPlayerScreen(
                 )
         )
 
-        // Dedicated SubtitleView overlay so cues move smoothly across the entire video height
-        // from Lower Side (0%) -> Middle (50%) -> Upper Side (100%) regardless of pinch zoom
+        // Dedicated SubtitleView overlay with custom text color, background opacity, S-XXL size,
+        // edge shadow outline, and full Lower-to-Upper vertical placement independent of pinch zoom
         AndroidView(
             factory = { ctx ->
                 SubtitleView(ctx).apply {
                     setApplyEmbeddedStyles(false)
                     setApplyEmbeddedFontSizes(false)
-                    setUserDefaultStyle()
-                    setUserDefaultTextSize()
                 }
             },
             update = { sv ->
+                val captionStyle = CaptionStyleCompat(
+                    subtitleTextColor.argbColor,
+                    subtitleBackgroundStyle.argbColor,
+                    android.graphics.Color.TRANSPARENT,
+                    if (subtitleEdgeShadow) CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW else CaptionStyleCompat.EDGE_TYPE_NONE,
+                    android.graphics.Color.BLACK,
+                    Typeface.DEFAULT_BOLD
+                )
                 sv.setApplyEmbeddedStyles(false)
                 sv.setApplyEmbeddedFontSizes(false)
+                sv.setStyle(captionStyle)
                 sv.setBottomPaddingFraction(0.02f)
                 sv.setFractionalTextSize(
-                    SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * subtitleTextScale.coerceIn(0.6f, 2.0f)
+                    SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * subtitleSizePreset.scale
                 )
                 sv.setCues(PlayerSeekHelper.repositionCues(rawCues, subtitleBottomPct / 100f))
             },
@@ -1090,13 +1254,15 @@ private fun BdixCinemaPlayerScreen(
                         onDoubleTap = { offset ->
                             if (isLocked || isPinchingNow) return@detectTapGestures
                             if (offset.x < size.width / 2f) {
-                                seekByDelta(-10_000L)
-                                hudIsBrightness = false
-                                hudMessage = "-10s"
+                                if (seekByDelta(-10_000L)) {
+                                    hudIsBrightness = false
+                                    hudMessage = "-10s"
+                                }
                             } else {
-                                seekByDelta(+10_000L)
-                                hudIsBrightness = false
-                                hudMessage = "+10s"
+                                if (seekByDelta(+10_000L)) {
+                                    hudIsBrightness = false
+                                    hudMessage = "+10s"
+                                }
                             }
                         }
                     )
@@ -1232,13 +1398,13 @@ private fun BdixCinemaPlayerScreen(
                     .background(
                         Brush.verticalGradient(
                             0.0f to Color.Black.copy(alpha = 0.78f),
-                            0.3f to Color.Transparent,
-                            0.7f to Color.Transparent,
-                            1.0f to Color.Black.copy(alpha = 0.85f)
+                            0.28f to Color.Transparent,
+                            0.64f to Color.Transparent,
+                            1.0f to Color.Black.copy(alpha = 0.88f)
                         )
                     )
             ) {
-                // Top Control Bar: Back, Title, 3x Boost, Speed (0.5x–2x), Audio, Subtitles, Aspect, PiP, Cast
+                // Top Control Bar: Back, Title, Zoom Reset, 1x-5x Audio Boost, Speed (0.5x–2x), Audio, Aspect, PiP, Cast
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -1292,7 +1458,7 @@ private fun BdixCinemaPlayerScreen(
                         }
                     }
 
-                    // 3x Audio Boost Control
+                    // Audio Boost Control (1x -> 2x -> 3x -> 4x -> 5x -> 1x)
                     val boostLabel = "${audioBoostGain.roundToInt()}x"
                     val isBoosted = audioBoostGain > 1.05f
                     TextButton(onClick = {
@@ -1345,19 +1511,6 @@ private fun BdixCinemaPlayerScreen(
                         )
                     }
 
-                    // Dedicated Multi-Subtitle + Phone Storage + Time Sync & Position Picker
-                    IconButton(onClick = { showSubtitleDialog = true }) {
-                        Icon(
-                            imageVector = Icons.Default.Subtitles,
-                            contentDescription = "Subtitles",
-                            tint = if (ftpSubtitleTracks.isNotEmpty() || subtitleDelayMs != 0L || abs(subtitleBottomPct - 8f) > 0.5f) {
-                                BdixColors.ImdbGold
-                            } else {
-                                Color.White
-                            }
-                        )
-                    }
-
                     // Aspect Ratio (also resets pinch zoom to 100%)
                     IconButton(onClick = {
                         videoZoomScale = 1.0f
@@ -1390,76 +1543,16 @@ private fun BdixCinemaPlayerScreen(
                     }
                 }
 
-                // Middle-Left Player Lock Button (disables all touch controls & gestures until Slide to Unlock)
-                IconButton(
-                    onClick = {
-                        isLocked = true
-                        controlsVisible = false
-                        unlockButtonVisible = true
-                        showAudioDialog = false
-                        showSubtitleDialog = false
-                        showSpeedDialog = false
-                        hudIsBrightness = false
-                        hudMessage = "Player locked • Slide to unlock"
-                    },
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 20.dp)
-                        .size(48.dp)
-                        .background(Color.Black.copy(alpha = 0.58f), CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.LockOpen,
-                        contentDescription = "Lock Player",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                // Center Transport Buttons
-                if (!isBuffering && resolvingStatus == null && displayError == null) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(32.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.align(Alignment.Center)
-                    ) {
-                        IconButton(
-                            onClick = { seekByDelta(-10_000L) },
-                            modifier = Modifier.size(50.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                        ) {
-                            Icon(Icons.Default.Replay10, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(28.dp))
-                        }
-
-                        IconButton(
-                            onClick = { if (player.isPlaying) player.pause() else player.play() },
-                            modifier = Modifier.size(64.dp).background(BdixColors.Crimson, CircleShape)
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { seekByDelta(+10_000L) },
-                            modifier = Modifier.size(50.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                        ) {
-                            Icon(Icons.Default.Forward10, contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(28.dp))
-                        }
-                    }
-                }
-
-                // Bottom Seek Bar + Next Episode
+                // Bottom Control Dock: Seek Bar + Timestamp/Next Episode + Bottom Action Row
+                // (Player Lock bottom-left, Backward / Play-Pause / Forward bottom-center, Subtitle bottom-right)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
                     val hasKnownDuration = durationMs > 0L
+                    val sliderEnabled = canSeek && hasKnownDuration
                     val safeDuration = durationMs.coerceAtLeast(1L)
                     val sliderVal = when {
                         isScrubbing -> scrubPosition
@@ -1469,16 +1562,23 @@ private fun BdixCinemaPlayerScreen(
 
                     Slider(
                         value = sliderVal,
-                        enabled = hasKnownDuration,
+                        enabled = sliderEnabled,
                         onValueChange = { frac ->
-                            if (hasKnownDuration) {
+                            if (sliderEnabled) {
                                 isScrubbing = true
                                 scrubPosition = frac
                             }
                         },
                         onValueChangeFinished = {
-                            if (hasKnownDuration) {
+                            if (sliderEnabled) {
+                                val originPos = player.currentPosition.coerceAtLeast(0L)
                                 val targetMs = (scrubPosition * safeDuration).toLong().coerceIn(0L, durationMs)
+                                if (originPos >= 4_000L && targetMs >= originPos + 8_000L) {
+                                    pendingForwardOriginMs = originPos
+                                    pendingForwardRequestedAtMs = System.currentTimeMillis()
+                                } else {
+                                    pendingForwardOriginMs = -1L
+                                }
                                 player.seekTo(targetMs)
                                 currentPosMs = targetMs
                             }
@@ -1487,7 +1587,10 @@ private fun BdixCinemaPlayerScreen(
                         colors = SliderDefaults.colors(
                             thumbColor = BdixColors.Crimson,
                             activeTrackColor = BdixColors.Crimson,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                            inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                            disabledThumbColor = Color.White.copy(alpha = 0.35f),
+                            disabledActiveTrackColor = Color.White.copy(alpha = 0.35f),
+                            disabledInactiveTrackColor = Color.White.copy(alpha = 0.18f)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1497,18 +1600,38 @@ private fun BdixCinemaPlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val shownPos = if (isScrubbing && hasKnownDuration) {
-                            (scrubPosition * safeDuration).toLong()
-                        } else {
-                            currentPosMs
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val shownPos = if (isScrubbing && hasKnownDuration) {
+                                (scrubPosition * safeDuration).toLong()
+                            } else {
+                                currentPosMs
+                            }
+                            val durLabel = if (hasKnownDuration) formatDuration(durationMs) else "--:--"
+                            Text(
+                                text = "${formatDuration(shownPos)} / $durLabel",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+
+                            if (isStreamReady && !canSeek) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Seek unavailable",
+                                        color = Color(0xFFCBD5E1),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
-                        val durLabel = if (hasKnownDuration) formatDuration(durationMs) else "--:--"
-                        Text(
-                            text = "${formatDuration(shownPos)} / $durLabel",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
 
                         if (nextEpisode != null) {
                             Surface(
@@ -1521,13 +1644,131 @@ private fun BdixCinemaPlayerScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                 ) {
                                     Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Next: ${nextEpisode.episodeCode}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    // Bottom Action Row: Lock (Left) • Backward / Play-Pause / Forward (Center) • Subtitle (Right)
+                    Box(
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        // Bottom-Left: Player Lock
+                        IconButton(
+                            onClick = {
+                                isLocked = true
+                                controlsVisible = false
+                                unlockButtonVisible = true
+                                showAudioDialog = false
+                                showSubtitleDialog = false
+                                showSpeedDialog = false
+                                hudIsBrightness = false
+                                hudMessage = "Player locked • Slide to unlock"
+                            },
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .size(44.dp)
+                                .background(Color.Black.copy(alpha = 0.50f), CircleShape)
+                                .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LockOpen,
+                                contentDescription = "Lock Player",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+
+                        // Bottom-Center: Backward (-10s), Play/Pause, Forward (+10s)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(22.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            IconButton(
+                                onClick = { seekByDelta(-10_000L) },
+                                enabled = canSeek,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(
+                                        color = Color.Black.copy(alpha = if (canSeek) 0.50f else 0.25f),
+                                        shape = CircleShape
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Replay10,
+                                    contentDescription = "-10s",
+                                    tint = if (canSeek) Color.White else Color.White.copy(alpha = 0.28f),
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { if (player.isPlaying) player.pause() else player.play() },
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .background(BdixColors.Crimson, CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = { seekByDelta(+10_000L) },
+                                enabled = canSeek,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(
+                                        color = Color.Black.copy(alpha = if (canSeek) 0.50f else 0.25f),
+                                        shape = CircleShape
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Forward10,
+                                    contentDescription = "+10s",
+                                    tint = if (canSeek) Color.White else Color.White.copy(alpha = 0.28f),
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
+                        }
+
+                        // Bottom-Right: Subtitle Option (Tracks, Style, Sync, Position)
+                        val hasCustomSubState = ftpSubtitleTracks.isNotEmpty() ||
+                            subtitleDelayMs != 0L ||
+                            abs(subtitleBottomPct - 8f) > 0.5f ||
+                            subtitleTextColor != SubtitleTextColorOption.WHITE ||
+                            subtitleBackgroundStyle != SubtitleBackgroundStyle.DARK ||
+                            subtitleSizePreset != SubtitleSizePreset.M ||
+                            !subtitleEdgeShadow
+                        IconButton(
+                            onClick = { showSubtitleDialog = true },
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .size(44.dp)
+                                .background(Color.Black.copy(alpha = 0.50f), CircleShape)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (hasCustomSubState) BdixColors.ImdbGold.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.24f),
+                                    shape = CircleShape
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Subtitles,
+                                contentDescription = "Subtitles",
+                                tint = if (hasCustomSubState) BdixColors.ImdbGold else Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
                 }
@@ -1574,10 +1815,16 @@ private fun BdixCinemaPlayerScreen(
             tracks = currentTracks,
             subtitleDelayMs = subtitleDelayMs,
             subtitleBottomPct = subtitleBottomPct,
-            subtitleTextScale = subtitleTextScale,
+            subtitleTextColor = subtitleTextColor,
+            subtitleBackgroundStyle = subtitleBackgroundStyle,
+            subtitleSizePreset = subtitleSizePreset,
+            subtitleEdgeShadow = subtitleEdgeShadow,
             onAdjustSubtitleDelay = onAdjustSubtitleDelay,
             onSubtitleBottomPctChange = onSubtitleBottomPctChange,
-            onSubtitleTextScaleChange = onSubtitleTextScaleChange,
+            onSubtitleTextColorChange = onSubtitleTextColorChange,
+            onSubtitleBackgroundStyleChange = onSubtitleBackgroundStyleChange,
+            onSubtitleSizePresetChange = onSubtitleSizePresetChange,
+            onSubtitleEdgeShadowChange = onSubtitleEdgeShadowChange,
             onPickLocalSubtitle = {
                 showSubtitleDialog = false
                 onPickLocalSubtitle()
@@ -1844,16 +2091,28 @@ private fun SubtitleTrackPickerDialog(
     tracks: Tracks,
     subtitleDelayMs: Long,
     subtitleBottomPct: Float,
-    subtitleTextScale: Float,
+    subtitleTextColor: SubtitleTextColorOption,
+    subtitleBackgroundStyle: SubtitleBackgroundStyle,
+    subtitleSizePreset: SubtitleSizePreset,
+    subtitleEdgeShadow: Boolean,
     onAdjustSubtitleDelay: (Long) -> Unit,
     onSubtitleBottomPctChange: (Float) -> Unit,
-    onSubtitleTextScaleChange: (Float) -> Unit,
+    onSubtitleTextColorChange: (SubtitleTextColorOption) -> Unit,
+    onSubtitleBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit,
+    onSubtitleSizePresetChange: (SubtitleSizePreset) -> Unit,
+    onSubtitleEdgeShadowChange: (Boolean) -> Unit,
     onPickLocalSubtitle: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
     val subtitlesDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Tracks, 1 = Time Sync, 2 = Position
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Tracks, 1 = Style, 2 = Sync, 3 = Position
+
+    val previewTextColor = Color(subtitleTextColor.argbColor)
+    val previewBgColor = Color(subtitleBackgroundStyle.argbColor)
+    val previewShadow = if (subtitleEdgeShadow) {
+        Shadow(color = Color.Black, offset = Offset(2f, 2f), blurRadius = 4f)
+    } else null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1864,12 +2123,13 @@ private fun SubtitleTrackPickerDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Subtitles", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     SubtitleTabButton("Tracks", selectedTab == 0, Modifier.weight(1f)) { selectedTab = 0 }
-                    SubtitleTabButton("Time Sync", selectedTab == 1, Modifier.weight(1f)) { selectedTab = 1 }
-                    SubtitleTabButton("Position", selectedTab == 2, Modifier.weight(1f)) { selectedTab = 2 }
+                    SubtitleTabButton("Style", selectedTab == 1, Modifier.weight(1f)) { selectedTab = 1 }
+                    SubtitleTabButton("Sync", selectedTab == 2, Modifier.weight(1f)) { selectedTab = 2 }
+                    SubtitleTabButton("Position", selectedTab == 3, Modifier.weight(1f)) { selectedTab = 3 }
                 }
             }
         },
@@ -1952,7 +2212,151 @@ private fun SubtitleTrackPickerDialog(
                     }
 
                     1 -> {
-                        // ---- TAB 1: TIME SYNCHRONIZATION ----
+                        // ---- TAB 1: SUBTITLE STYLING (Colour, Background, Size S-XXL, Shadow On/Off) ----
+                        // Live preview box showing exact styled subtitle over cinema backdrop
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color(0xFF182233), Color(0xFF283548), Color(0xFF182233))
+                                    )
+                                )
+                                .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(previewBgColor)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "Sample Subtitle Preview",
+                                    color = previewTextColor,
+                                    fontSize = (11.5f * subtitleSizePreset.scale.coerceIn(0.75f, 1.55f)).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    style = TextStyle(shadow = previewShadow),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        // 1. Text Colour (5 options)
+                        Text("Text Colour", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SubtitleTextColorOption.entries.forEach { opt ->
+                                val selected = opt == subtitleTextColor
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) BdixColors.Crimson.copy(alpha = 0.22f) else BdixColors.SurfaceElevated)
+                                        .border(
+                                            width = if (selected) 1.25.dp else 0.75.dp,
+                                            color = if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { onSubtitleTextColorChange(opt) }
+                                        .padding(vertical = 7.dp, horizontal = 2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(opt.argbColor))
+                                            .border(1.dp, Color.Black.copy(alpha = 0.5f), CircleShape)
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = opt.label,
+                                        color = if (selected) Color.White else BdixColors.TextSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        // 2. Subtitle Background (Solid Black, Dark 50%, Light 25%, None)
+                        Text("Subtitle Background", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        val bgOptions = SubtitleBackgroundStyle.entries
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                bgOptions.take(2).forEach { bgOpt ->
+                                    val selected = bgOpt == subtitleBackgroundStyle
+                                    SubtitleStyleOptionChip(
+                                        title = bgOpt.label,
+                                        subtitle = bgOpt.detail,
+                                        selected = selected,
+                                        modifier = Modifier.weight(1f)
+                                    ) { onSubtitleBackgroundStyleChange(bgOpt) }
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                bgOptions.drop(2).forEach { bgOpt ->
+                                    val selected = bgOpt == subtitleBackgroundStyle
+                                    SubtitleStyleOptionChip(
+                                        title = bgOpt.label,
+                                        subtitle = bgOpt.detail,
+                                        selected = selected,
+                                        modifier = Modifier.weight(1f)
+                                    ) { onSubtitleBackgroundStyleChange(bgOpt) }
+                                }
+                            }
+                        }
+
+                        // 3. Text Size (S, M, L, XL, XXL)
+                        Text("Text Size", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SubtitleSizePreset.entries.forEach { preset ->
+                                SubtitleStepChip(
+                                    label = preset.label,
+                                    modifier = Modifier.weight(1f),
+                                    selected = preset == subtitleSizePreset
+                                ) { onSubtitleSizePresetChange(preset) }
+                            }
+                        }
+
+                        // 4. Edge Outline (Shadow On / Off)
+                        Text("Edge Outline (Shadow)", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SubtitleStepChip(
+                                label = "Shadow On",
+                                modifier = Modifier.weight(1f),
+                                selected = subtitleEdgeShadow
+                            ) { onSubtitleEdgeShadowChange(true) }
+                            SubtitleStepChip(
+                                label = "Shadow Off",
+                                modifier = Modifier.weight(1f),
+                                selected = !subtitleEdgeShadow
+                            ) { onSubtitleEdgeShadowChange(false) }
+                        }
+                    }
+
+                    2 -> {
+                        // ---- TAB 2: TIME SYNCHRONIZATION ----
                         val delayText = when {
                             subtitleDelayMs == 0L -> "0.0s (Synced)"
                             subtitleDelayMs > 0L -> "+${String.format(Locale.US, "%.1f", subtitleDelayMs / 1000.0)}s (Later)"
@@ -2036,15 +2440,15 @@ private fun SubtitleTrackPickerDialog(
                     }
 
                     else -> {
-                        // ---- TAB 2: POSITION (LOWER SIDE TO UPPER SIDE) & SIZE ----
+                        // ---- TAB 3: POSITION (LOWER SIDE TO UPPER SIDE) ----
                         val positionZoneLabel = when {
                             subtitleBottomPct < 33f -> "Lower Side (${subtitleBottomPct.roundToInt()}%)"
                             subtitleBottomPct > 67f -> "Upper Side (${subtitleBottomPct.roundToInt()}%)"
                             else -> "Middle (${subtitleBottomPct.roundToInt()}%)"
                         }
 
-                        // Live miniature 16:9 screen preview showing subtitle vertical placement
-                        val previewHeightDp = 84.dp
+                        // Live miniature 16:9 screen preview showing subtitle vertical placement & active style
+                        val previewHeightDp = 92.dp
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2069,20 +2473,21 @@ private fun SubtitleTrackPickerDialog(
                             )
 
                             val normPos = (subtitleBottomPct / 100f).coerceIn(0f, 1f)
-                            val yBias = (1f - normPos) * 58f + 4f // 62dp near bottom -> 4dp near top
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.72f),
-                                shape = RoundedCornerShape(4.dp),
+                            val yBias = (1f - normPos) * 64f + 4f // 68dp near bottom -> 4dp near top
+                            Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .offset(y = yBias.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(previewBgColor)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = "Sample Subtitle Preview",
-                                    color = BdixColors.ImdbGold,
-                                    fontSize = (10f * subtitleTextScale.coerceIn(0.75f, 1.35f)).sp,
+                                    color = previewTextColor,
+                                    fontSize = (10f * subtitleSizePreset.scale.coerceIn(0.75f, 1.35f)).sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    style = TextStyle(shadow = previewShadow)
                                 )
                             }
                         }
@@ -2130,28 +2535,6 @@ private fun SubtitleTrackPickerDialog(
                             Text("Lower Side (0%)", color = BdixColors.TextMuted, fontSize = 10.5.sp)
                             Text("Upper Side (100%)", color = BdixColors.TextMuted, fontSize = 10.5.sp)
                         }
-
-                        HorizontalDivider(color = BdixColors.SurfaceBorder)
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Subtitle Size", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                            Text("${(subtitleTextScale * 100f).roundToInt()}%", color = Color.White, fontSize = 12.sp)
-                        }
-                        Slider(
-                            value = subtitleTextScale,
-                            onValueChange = onSubtitleTextScaleChange,
-                            valueRange = 0.6f..2.0f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = BdixColors.ImdbGold,
-                                activeTrackColor = BdixColors.ImdbGold,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
                 }
             }
@@ -2160,6 +2543,46 @@ private fun SubtitleTrackPickerDialog(
             TextButton(onClick = onDismiss) { Text("Done", color = BdixColors.CrimsonSoft, fontWeight = FontWeight.Bold) }
         }
     )
+}
+
+@Composable
+private fun SubtitleStyleOptionChip(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) BdixColors.Crimson.copy(alpha = 0.22f) else BdixColors.SurfaceElevated,
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier
+            .border(
+                width = if (selected) 1.dp else 0.75.dp,
+                color = if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp)
+        ) {
+            Text(
+                text = title,
+                color = if (selected) BdixColors.CrimsonSoft else Color.White,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Text(
+                text = subtitle,
+                color = if (selected) Color.White.copy(alpha = 0.85f) else BdixColors.TextMuted,
+                fontSize = 10.sp,
+                maxLines = 1
+            )
+        }
+    }
 }
 
 @Composable
@@ -2180,11 +2603,11 @@ private fun SubtitleTabButton(
             )
             .clickable(onClick = onClick)
     ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp)) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp, horizontal = 2.dp)) {
             Text(
                 text = label,
                 color = if (selected) Color.White else BdixColors.TextSecondary,
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1
             )
@@ -2333,6 +2756,32 @@ internal object PlayerSeekHelper {
         } else {
             rawTarget
         }
+    }
+
+    /**
+     * Determines whether Forward / Backward seeking is genuinely supported for the active stream.
+     * Returns false for live streams, non-indexed unseekable containers, or servers detected
+     * resetting playback back to 00:00 when Range seeking is requested.
+     */
+    fun isMediaSeekable(
+        isCurrentMediaItemSeekable: Boolean,
+        canSeekCommand: Boolean,
+        isLive: Boolean,
+        seekFailedDetected: Boolean = false
+    ): Boolean {
+        if (seekFailedDetected || isLive) return false
+        return isCurrentMediaItemSeekable && canSeekCommand
+    }
+
+    /**
+     * Cycles audio boost gain cleanly through 1x -> 2x -> 3x -> 4x -> 5x -> 1x.
+     */
+    fun nextAudioBoostGain(currentGain: Float): Float = when {
+        currentGain >= 4.9f -> 1.0f
+        currentGain < 1.5f -> 2.0f
+        currentGain < 2.5f -> 3.0f
+        currentGain < 3.5f -> 4.0f
+        else -> 5.0f
     }
 
     fun clampZoomScale(scale: Float): Float = scale.coerceIn(0.5f, 5.0f)

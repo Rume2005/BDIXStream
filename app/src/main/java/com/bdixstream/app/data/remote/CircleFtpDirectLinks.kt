@@ -189,6 +189,7 @@ object CircleFtpDirectLinks {
             id = "dl_series_ftp11",
             title = "English & Foreign TV Series FTP 11",
             url = "http://ftp11.circleftp.net/FILE/",
+            fallbackUrl = "http://ftp11.circleftp.net/FILE/English%20%26%20Foreign%20TV%20Series/",
             serverTag = "FTP 11",
             mediaType = MediaType.TV_SERIES,
             languageHint = "English"

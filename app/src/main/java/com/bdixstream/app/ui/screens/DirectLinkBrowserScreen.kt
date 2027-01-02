@@ -66,6 +66,7 @@ import com.bdixstream.app.data.model.ExternalTrack
 import com.bdixstream.app.data.remote.DirectLinkListingResult
 import com.bdixstream.app.data.remote.DirectLinkSource
 import com.bdixstream.app.data.remote.DirectoryEntry
+import com.bdixstream.app.data.remote.HttpDirectoryParser
 import com.bdixstream.app.data.repository.BdixRepository
 import com.bdixstream.app.ui.components.BdixTopBar
 import com.bdixstream.app.ui.components.formatBytes
@@ -82,7 +83,7 @@ private data class DirectFolderNode(
  * Live CircleFTP Direct Link directory browser opened from the top-left 3-line "More" menu.
  * Mirrors CircleFTP's own Direct Link folder hierarchy on demand without clogging the main sync:
  * - Tap any folder to browse deeper (Back button steps up one folder cleanly).
- * - Tap any playable video file (.mp4, .mkv, .avi, .webm, .mov, .m4v, .ts, .flv, .m3u8) to
+ * - Tap any playable video file (.mp4, .mkv, .avi, .webm, .mov, .m4v, .ts, .flv, .m3u8, etc.) to
  *   automatically copy its direct link to clipboard AND play it inside Streamer's built-in player.
  * - Tap the Download button on any playable video file to download directly at uncapped speed.
  */
@@ -139,7 +140,8 @@ fun DirectLinkBrowserScreen(
         listing = runCatching {
             val res = repository.browseDirectLinkDirectory(currentNode.url, currentNode.fallbackUrl)
             if (res.errorMessage != null && res.folders.isEmpty() && res.videos.isEmpty()) {
-                res.copy(errorMessage = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR)
+                val isHttpStatus = res.errorMessage.contains("HTTP ", ignoreCase = true)
+                if (isHttpStatus) res else res.copy(errorMessage = BdixRepository.CIRCLE_FTP_NOT_BDIX_ERROR)
             } else res
         }.getOrElse {
             DirectLinkListingResult(
@@ -400,15 +402,23 @@ fun DirectLinkBrowserScreen(
                             DirectLinkVideoRow(
                                 entry = video,
                                 onPlay = {
-                                    // Requirement: automatically copy direct link AND play in built-in player
+                                    // Automatically copy direct link AND play in built-in player with ONLY matching companion tracks
                                     copyLinkToClipboard(video.url, showPlayingToast = true)
+                                    val matchingSubs = HttpDirectoryParser.filterCompanionTracksForVideo(
+                                        videoFileName = video.name,
+                                        tracks = listing?.subtitles.orEmpty()
+                                    )
+                                    val matchingAudios = HttpDirectoryParser.filterCompanionTracksForVideo(
+                                        videoFileName = video.name,
+                                        tracks = listing?.audioTracks.orEmpty()
+                                    )
                                     onPlayDirectFile(
                                         cleanTitle,
                                         video.url,
                                         video.name,
                                         "${source.serverTag} • ${currentNode.title}",
-                                        listing?.subtitles.orEmpty(),
-                                        listing?.audioTracks.orEmpty()
+                                        matchingSubs,
+                                        matchingAudios
                                     )
                                 },
                                 onDownload = {
