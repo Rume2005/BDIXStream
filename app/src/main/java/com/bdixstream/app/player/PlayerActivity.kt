@@ -1,6 +1,5 @@
 package com.bdixstream.app.player
 
-import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.util.Rational
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
@@ -25,6 +23,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -65,7 +64,6 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
@@ -159,7 +157,7 @@ import com.bdixstream.app.BdixStreamApplication
 import com.bdixstream.app.data.local.EpisodeEntity
 import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.ExternalTrack
-import com.bdixstream.app.data.model.SubtitleBackgroundStyle
+import com.bdixstream.app.data.model.SubtitleBackgroundColor
 import com.bdixstream.app.data.model.SubtitleSizePreset
 import com.bdixstream.app.data.model.SubtitleTextColorOption
 import com.bdixstream.app.data.model.ThemeMode
@@ -312,19 +310,22 @@ class PlayerActivity : ComponentActivity() {
                 var subtitleDelayMsState by remember { mutableLongStateOf(0L) }
                 var subtitleBottomPct by remember { mutableFloatStateOf(prefs.subtitleBottomPct) }
                 var subtitleTextColor by remember { mutableStateOf(prefs.subtitleTextColor) }
-                var subtitleBackgroundStyle by remember { mutableStateOf(prefs.subtitleBackgroundStyle) }
+                var subtitleBackgroundColor by remember { mutableStateOf(prefs.subtitleBackgroundColor) }
+                var subtitleBackgroundTransparencyPct by remember { mutableFloatStateOf(prefs.subtitleBackgroundTransparencyPct) }
                 var subtitleSizePreset by remember { mutableStateOf(prefs.subtitleSizePreset) }
                 var subtitleEdgeShadow by remember { mutableStateOf(prefs.subtitleEdgeShadow) }
 
                 LaunchedEffect(
                     prefs.subtitleTextColor,
-                    prefs.subtitleBackgroundStyle,
+                    prefs.subtitleBackgroundColor,
+                    prefs.subtitleBackgroundTransparencyPct,
                     prefs.subtitleSizePreset,
                     prefs.subtitleEdgeShadow,
                     prefs.subtitleBottomPct
                 ) {
                     subtitleTextColor = prefs.subtitleTextColor
-                    subtitleBackgroundStyle = prefs.subtitleBackgroundStyle
+                    subtitleBackgroundColor = prefs.subtitleBackgroundColor
+                    subtitleBackgroundTransparencyPct = prefs.subtitleBackgroundTransparencyPct
                     subtitleSizePreset = prefs.subtitleSizePreset
                     subtitleEdgeShadow = prefs.subtitleEdgeShadow
                     subtitleBottomPct = prefs.subtitleBottomPct
@@ -578,18 +579,21 @@ class PlayerActivity : ComponentActivity() {
                     subtitleDelayMs = subtitleDelayMsState,
                     subtitleBottomPct = subtitleBottomPct,
                     subtitleTextColor = subtitleTextColor,
-                    subtitleBackgroundStyle = subtitleBackgroundStyle,
+                    subtitleBackgroundColor = subtitleBackgroundColor,
+                    subtitleBackgroundTransparencyPct = subtitleBackgroundTransparencyPct,
                     subtitleSizePreset = subtitleSizePreset,
                     subtitleEdgeShadow = subtitleEdgeShadow,
                     ftpAudioTracks = ftpAudioTracks,
                     ftpSubtitleTracks = ftpSubtitles,
                     selectedExternalAudioUrl = selectedExternalAudio?.url,
                     nextEpisode = nextEpisode,
-                    onCycleAudioBoost = {
-                        val nextGain = PlayerSeekHelper.nextAudioBoostGain(audioBoostGain)
-                        volumeBoostProcessor.setGain(nextGain)
-                        audioBoostGain = nextGain
-                        nextGain
+                    onSelectAudioBoost = { targetGain ->
+                        val clamped = targetGain.coerceIn(
+                            VolumeBoostAudioProcessor.MIN_GAIN,
+                            VolumeBoostAudioProcessor.MAX_GAIN
+                        )
+                        volumeBoostProcessor.setGain(clamped)
+                        audioBoostGain = clamped
                     },
                     onAdjustSubtitleDelay = { newDelayMs ->
                         val clamped = newDelayMs.coerceIn(-60_000L, 60_000L)
@@ -614,10 +618,27 @@ class PlayerActivity : ComponentActivity() {
                             appContainer.settingsStore.updateSettings { it.copy(subtitleTextColor = colorOpt) }
                         }
                     },
-                    onSubtitleBackgroundStyleChange = { bgStyle ->
-                        subtitleBackgroundStyle = bgStyle
+                    onSubtitleBackgroundColorChange = { bgColor ->
+                        // Black background automatically sets White text; White background automatically sets Black text
+                        val pairedText = bgColor.pairedTextColor()
+                        subtitleBackgroundColor = bgColor
+                        subtitleTextColor = pairedText
                         scope.launch {
-                            appContainer.settingsStore.updateSettings { it.copy(subtitleBackgroundStyle = bgStyle) }
+                            appContainer.settingsStore.updateSettings {
+                                it.copy(
+                                    subtitleBackgroundColor = bgColor,
+                                    subtitleTextColor = pairedText
+                                )
+                            }
+                        }
+                    },
+                    onSubtitleBackgroundTransparencyChange = { pct ->
+                        val clamped = pct.coerceIn(0f, 100f)
+                        subtitleBackgroundTransparencyPct = clamped
+                        scope.launch {
+                            appContainer.settingsStore.updateSettings {
+                                it.copy(subtitleBackgroundTransparencyPct = clamped)
+                            }
                         }
                     },
                     onSubtitleSizePresetChange = { preset ->
@@ -704,7 +725,6 @@ class PlayerActivity : ComponentActivity() {
                         showCastSheet = true
                         scope.launch { appContainer.castManager.discoverDevices() }
                     },
-                    onEnterPip = { enterPipIfSupported() },
                     onBeginGesture = { beginGestureAdjust() },
                     onEndGesture = { endGestureAdjust() },
                     onAdjustBrightness = { delta -> adjustBrightness(delta) },
@@ -744,9 +764,7 @@ class PlayerActivity : ComponentActivity() {
         super.onPause()
         exoPlayer?.let {
             saveProgress(it)
-            if (!isInPictureInPictureMode) {
-                it.pause()
-            }
+            it.pause()
         }
     }
 
@@ -786,17 +804,6 @@ class PlayerActivity : ComponentActivity() {
             WindowInsetsControllerCompat(window, window.decorView).apply {
                 hide(WindowInsetsCompat.Type.systemBars())
                 systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            }
-        }
-    }
-
-    private fun enterPipIfSupported() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                enterPictureInPictureMode(params)
             }
         }
     }
@@ -900,18 +907,20 @@ private fun BdixCinemaPlayerScreen(
     subtitleDelayMs: Long,
     subtitleBottomPct: Float,
     subtitleTextColor: SubtitleTextColorOption,
-    subtitleBackgroundStyle: SubtitleBackgroundStyle,
+    subtitleBackgroundColor: SubtitleBackgroundColor,
+    subtitleBackgroundTransparencyPct: Float,
     subtitleSizePreset: SubtitleSizePreset,
     subtitleEdgeShadow: Boolean,
     ftpAudioTracks: List<ExternalTrack>,
     ftpSubtitleTracks: List<ExternalTrack>,
     selectedExternalAudioUrl: String?,
     nextEpisode: EpisodeEntity?,
-    onCycleAudioBoost: () -> Float,
+    onSelectAudioBoost: (Float) -> Unit,
     onAdjustSubtitleDelay: (Long) -> Unit,
     onSubtitleBottomPctChange: (Float) -> Unit,
     onSubtitleTextColorChange: (SubtitleTextColorOption) -> Unit,
-    onSubtitleBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit,
+    onSubtitleBackgroundColorChange: (SubtitleBackgroundColor) -> Unit,
+    onSubtitleBackgroundTransparencyChange: (Float) -> Unit,
     onSubtitleSizePresetChange: (SubtitleSizePreset) -> Unit,
     onSubtitleEdgeShadowChange: (Boolean) -> Unit,
     onPickLocalAudio: () -> Unit,
@@ -923,7 +932,6 @@ private fun BdixCinemaPlayerScreen(
     onCopyUrl: () -> Unit,
     onNextEpisode: (EpisodeEntity) -> Unit,
     onOpenCast: () -> Unit,
-    onEnterPip: () -> Unit,
     onBeginGesture: () -> Unit,
     onEndGesture: () -> Unit,
     onAdjustBrightness: (Float) -> Float,
@@ -946,10 +954,11 @@ private fun BdixCinemaPlayerScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableFloatStateOf(0f) }
 
-    // Playback Speed: 0.5x to 2.0x
+    // Playback Speed (0.5x to 2.0x) & Sound Boost (1x to 5x)
     val speeds = remember { PlayerSeekHelper.PLAYBACK_SPEEDS }
     var currentSpeed by remember { mutableFloatStateOf(1.0f) }
     var showSpeedDialog by remember { mutableStateOf(false) }
+    var showSoundBoostDialog by remember { mutableStateOf(false) }
 
     // Two-finger pinch zoom: 50% (0.5f) to 500% (5.0f)
     var videoZoomScale by remember { mutableFloatStateOf(1.0f) }
@@ -1195,12 +1204,18 @@ private fun BdixCinemaPlayerScreen(
                 }
             },
             update = { sv ->
+                val bgArgb = subtitleBackgroundColor.toArgb(subtitleBackgroundTransparencyPct)
+                val edgeArgb = if (subtitleTextColor == SubtitleTextColorOption.BLACK) {
+                    android.graphics.Color.WHITE
+                } else {
+                    android.graphics.Color.BLACK
+                }
                 val captionStyle = CaptionStyleCompat(
                     subtitleTextColor.argbColor,
-                    subtitleBackgroundStyle.argbColor,
+                    bgArgb,
                     android.graphics.Color.TRANSPARENT,
                     if (subtitleEdgeShadow) CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW else CaptionStyleCompat.EDGE_TYPE_NONE,
-                    android.graphics.Color.BLACK,
+                    edgeArgb,
                     Typeface.DEFAULT_BOLD
                 )
                 sv.setApplyEmbeddedStyles(false)
@@ -1404,7 +1419,7 @@ private fun BdixCinemaPlayerScreen(
                         )
                     )
             ) {
-                // Top Control Bar: Back, Title, Zoom Reset, 1x-5x Audio Boost, Speed (0.5x–2x), Audio, Aspect, PiP, Cast
+                // Top Control Bar: Back, Marquee Title, Zoom Reset, Sound Boost (1x–5x), Speed (0.5x–2x), Audio, Aspect, Cast
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -1422,7 +1437,7 @@ private fun BdixCinemaPlayerScreen(
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                         )
                         if (subtitle.isNotBlank() || quality.isNotBlank()) {
                             Text(
@@ -1430,7 +1445,7 @@ private fun BdixCinemaPlayerScreen(
                                 color = Color(0xFFCBD5E1),
                                 fontSize = 11.sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                             )
                         }
                     }
@@ -1458,21 +1473,13 @@ private fun BdixCinemaPlayerScreen(
                         }
                     }
 
-                    // Audio Boost Control (1x -> 2x -> 3x -> 4x -> 5x -> 1x)
+                    // Sound Boost Picker (expands "Sound Boost" dialog -> 1x..5x, starts at 1x)
                     val boostLabel = "${audioBoostGain.roundToInt()}x"
                     val isBoosted = audioBoostGain > 1.05f
-                    TextButton(onClick = {
-                        val next = onCycleAudioBoost()
-                        hudIsBrightness = false
-                        hudMessage = if (next > 1.05f) {
-                            "Audio Boost ${next.roundToInt()}x (${(next * 100).roundToInt()}%)"
-                        } else {
-                            "Audio Normal (1x)"
-                        }
-                    }) {
+                    TextButton(onClick = { showSoundBoostDialog = true }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = "Audio Boost",
+                            contentDescription = "Sound Boost",
                             tint = if (isBoosted) BdixColors.ImdbGold else Color.White,
                             modifier = Modifier.size(16.dp)
                         )
@@ -1485,7 +1492,7 @@ private fun BdixCinemaPlayerScreen(
                         )
                     }
 
-                    // Speed Picker (0.5x to 2x)
+                    // Speed Picker (expands "Playback Speed" dialog -> 0.5x to 2x)
                     TextButton(onClick = { showSpeedDialog = true }) {
                         Icon(
                             Icons.Default.Speed,
@@ -1527,10 +1534,6 @@ private fun BdixCinemaPlayerScreen(
                         }
                     }) {
                         Icon(Icons.Default.AspectRatio, contentDescription = "Aspect", tint = Color.White)
-                    }
-
-                    IconButton(onClick = onEnterPip) {
-                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White)
                     }
 
                     // Top-right Cast button
@@ -1669,6 +1672,7 @@ private fun BdixCinemaPlayerScreen(
                                 showAudioDialog = false
                                 showSubtitleDialog = false
                                 showSpeedDialog = false
+                                showSoundBoostDialog = false
                                 hudIsBrightness = false
                                 hudMessage = "Player locked • Slide to unlock"
                             },
@@ -1748,7 +1752,8 @@ private fun BdixCinemaPlayerScreen(
                             subtitleDelayMs != 0L ||
                             abs(subtitleBottomPct - 8f) > 0.5f ||
                             subtitleTextColor != SubtitleTextColorOption.WHITE ||
-                            subtitleBackgroundStyle != SubtitleBackgroundStyle.DARK ||
+                            subtitleBackgroundColor != SubtitleBackgroundColor.BLACK ||
+                            abs(subtitleBackgroundTransparencyPct - 50f) > 0.5f ||
                             subtitleSizePreset != SubtitleSizePreset.M ||
                             !subtitleEdgeShadow
                         IconButton(
@@ -1774,6 +1779,24 @@ private fun BdixCinemaPlayerScreen(
                 }
             }
         }
+    }
+
+    if (showSoundBoostDialog && !isLocked) {
+        SoundBoostDialog(
+            levels = PlayerSeekHelper.AUDIO_BOOST_LEVELS,
+            currentGain = audioBoostGain,
+            onSelectBoost = { gain ->
+                onSelectAudioBoost(gain)
+                hudIsBrightness = false
+                hudMessage = if (gain > 1.05f) {
+                    "Sound Boost ${gain.roundToInt()}x (${(gain * 100).roundToInt()}%)"
+                } else {
+                    "Sound Boost 1x (Normal)"
+                }
+                showSoundBoostDialog = false
+            },
+            onDismiss = { showSoundBoostDialog = false }
+        )
     }
 
     if (showSpeedDialog && !isLocked) {
@@ -1816,13 +1839,15 @@ private fun BdixCinemaPlayerScreen(
             subtitleDelayMs = subtitleDelayMs,
             subtitleBottomPct = subtitleBottomPct,
             subtitleTextColor = subtitleTextColor,
-            subtitleBackgroundStyle = subtitleBackgroundStyle,
+            subtitleBackgroundColor = subtitleBackgroundColor,
+            subtitleBackgroundTransparencyPct = subtitleBackgroundTransparencyPct,
             subtitleSizePreset = subtitleSizePreset,
             subtitleEdgeShadow = subtitleEdgeShadow,
             onAdjustSubtitleDelay = onAdjustSubtitleDelay,
             onSubtitleBottomPctChange = onSubtitleBottomPctChange,
             onSubtitleTextColorChange = onSubtitleTextColorChange,
-            onSubtitleBackgroundStyleChange = onSubtitleBackgroundStyleChange,
+            onSubtitleBackgroundColorChange = onSubtitleBackgroundColorChange,
+            onSubtitleBackgroundTransparencyChange = onSubtitleBackgroundTransparencyChange,
             onSubtitleSizePresetChange = onSubtitleSizePresetChange,
             onSubtitleEdgeShadowChange = onSubtitleEdgeShadowChange,
             onPickLocalSubtitle = {
@@ -1832,6 +1857,53 @@ private fun BdixCinemaPlayerScreen(
             onDismiss = { showSubtitleDialog = false }
         )
     }
+}
+
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SoundBoostDialog(
+    levels: List<Float>,
+    currentGain: Float,
+    onSelectBoost: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BdixColors.Surface,
+        titleContentColor = Color.White,
+        textContentColor = Color(0xFFCBD5E1),
+        title = { Text("Sound Boost", fontWeight = FontWeight.Bold) },
+        text = {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                levels.forEach { lvl ->
+                    val selected = abs(lvl - currentGain) < 0.05f
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectBoost(lvl) },
+                        label = {
+                            Text(
+                                text = "${lvl.roundToInt()}x",
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = BdixColors.SurfaceElevated,
+                            labelColor = Color.White,
+                            selectedContainerColor = BdixColors.Crimson,
+                            selectedLabelColor = Color.White
+                        )
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = BdixColors.CrimsonSoft) }
+        }
+    )
 }
 
 @kotlin.OptIn(ExperimentalLayoutApi::class)
@@ -1847,7 +1919,7 @@ private fun PlaybackSpeedDialog(
         containerColor = BdixColors.Surface,
         titleContentColor = Color.White,
         textContentColor = Color(0xFFCBD5E1),
-        title = { Text("Playback Speed (0.5x – 2x)", fontWeight = FontWeight.Bold) },
+        title = { Text("Playback Speed", fontWeight = FontWeight.Bold) },
         text = {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2092,13 +2164,15 @@ private fun SubtitleTrackPickerDialog(
     subtitleDelayMs: Long,
     subtitleBottomPct: Float,
     subtitleTextColor: SubtitleTextColorOption,
-    subtitleBackgroundStyle: SubtitleBackgroundStyle,
+    subtitleBackgroundColor: SubtitleBackgroundColor,
+    subtitleBackgroundTransparencyPct: Float,
     subtitleSizePreset: SubtitleSizePreset,
     subtitleEdgeShadow: Boolean,
     onAdjustSubtitleDelay: (Long) -> Unit,
     onSubtitleBottomPctChange: (Float) -> Unit,
     onSubtitleTextColorChange: (SubtitleTextColorOption) -> Unit,
-    onSubtitleBackgroundStyleChange: (SubtitleBackgroundStyle) -> Unit,
+    onSubtitleBackgroundColorChange: (SubtitleBackgroundColor) -> Unit,
+    onSubtitleBackgroundTransparencyChange: (Float) -> Unit,
     onSubtitleSizePresetChange: (SubtitleSizePreset) -> Unit,
     onSubtitleEdgeShadowChange: (Boolean) -> Unit,
     onPickLocalSubtitle: () -> Unit,
@@ -2109,9 +2183,10 @@ private fun SubtitleTrackPickerDialog(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Tracks, 1 = Style, 2 = Sync, 3 = Position
 
     val previewTextColor = Color(subtitleTextColor.argbColor)
-    val previewBgColor = Color(subtitleBackgroundStyle.argbColor)
+    val previewBgColor = Color(subtitleBackgroundColor.toArgb(subtitleBackgroundTransparencyPct))
     val previewShadow = if (subtitleEdgeShadow) {
-        Shadow(color = Color.Black, offset = Offset(2f, 2f), blurRadius = 4f)
+        val shadowTint = if (subtitleTextColor == SubtitleTextColorOption.BLACK) Color.White else Color.Black
+        Shadow(color = shadowTint, offset = Offset(2f, 2f), blurRadius = 4f)
     } else null
 
     AlertDialog(
@@ -2212,7 +2287,7 @@ private fun SubtitleTrackPickerDialog(
                     }
 
                     1 -> {
-                        // ---- TAB 1: SUBTITLE STYLING (Colour, Background, Size S-XXL, Shadow On/Off) ----
+                        // ---- TAB 1: SUBTITLE STYLING ----
                         // Live preview box showing exact styled subtitle over cinema backdrop
                         Box(
                             contentAlignment = Alignment.Center,
@@ -2246,82 +2321,132 @@ private fun SubtitleTrackPickerDialog(
                             }
                         }
 
-                        // 1. Text Colour (5 options)
-                        Text("Text Colour", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        // 1. Subtitle Background: Black (auto White text) or White (auto Black text)
+                        Text("Subtitle Background", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            SubtitleTextColorOption.entries.forEach { opt ->
-                                val selected = opt == subtitleTextColor
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                            SubtitleBackgroundColor.entries.forEach { bgOpt ->
+                                val selected = bgOpt == subtitleBackgroundColor
+                                val swatchColor = if (bgOpt == SubtitleBackgroundColor.BLACK) Color.Black else Color.White
+                                Surface(
+                                    color = if (selected) BdixColors.Crimson.copy(alpha = 0.22f) else BdixColors.SurfaceElevated,
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (selected) BdixColors.Crimson.copy(alpha = 0.22f) else BdixColors.SurfaceElevated)
                                         .border(
                                             width = if (selected) 1.25.dp else 0.75.dp,
                                             color = if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder,
                                             shape = RoundedCornerShape(8.dp)
                                         )
-                                        .clickable { onSubtitleTextColorChange(opt) }
-                                        .padding(vertical = 7.dp, horizontal = 2.dp)
+                                        .clickable { onSubtitleBackgroundColorChange(bgOpt) }
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(opt.argbColor))
-                                            .border(1.dp, Color.Black.copy(alpha = 0.5f), CircleShape)
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = opt.label,
-                                        color = if (selected) Color.White else BdixColors.TextSecondary,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchColor)
+                                                .border(1.dp, Color.Gray, CircleShape)
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            text = bgOpt.label,
+                                            color = if (selected) Color.White else BdixColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        // 2. Subtitle Background (Solid Black, Dark 50%, Light 25%, None)
-                        Text("Subtitle Background", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        val bgOptions = SubtitleBackgroundStyle.entries
+                        // 2. Background Transparency Slider (0% = Solid .. 100% = Clear)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Background Transparency", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(
+                                text = "${subtitleBackgroundTransparencyPct.roundToInt()}%",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Slider(
+                            value = subtitleBackgroundTransparencyPct,
+                            onValueChange = onSubtitleBackgroundTransparencyChange,
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = BdixColors.Crimson,
+                                activeTrackColor = BdixColors.Crimson,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("0% (Solid)", color = BdixColors.TextMuted, fontSize = 10.sp)
+                            Text("100% (Clear)", color = BdixColors.TextMuted, fontSize = 10.sp)
+                        }
+
+                        // 3. Text Colour (2 clean rows of 3: White, Black, Yellow / Cyan, Green, Orange)
+                        Text("Text Colour", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        val colorRows = SubtitleTextColorOption.entries.chunked(3)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                bgOptions.take(2).forEach { bgOpt ->
-                                    val selected = bgOpt == subtitleBackgroundStyle
-                                    SubtitleStyleOptionChip(
-                                        title = bgOpt.label,
-                                        subtitle = bgOpt.detail,
-                                        selected = selected,
-                                        modifier = Modifier.weight(1f)
-                                    ) { onSubtitleBackgroundStyleChange(bgOpt) }
-                                }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                bgOptions.drop(2).forEach { bgOpt ->
-                                    val selected = bgOpt == subtitleBackgroundStyle
-                                    SubtitleStyleOptionChip(
-                                        title = bgOpt.label,
-                                        subtitle = bgOpt.detail,
-                                        selected = selected,
-                                        modifier = Modifier.weight(1f)
-                                    ) { onSubtitleBackgroundStyleChange(bgOpt) }
+                            colorRows.forEach { rowOpts ->
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    rowOpts.forEach { opt ->
+                                        val selected = opt == subtitleTextColor
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (selected) BdixColors.Crimson.copy(alpha = 0.22f) else BdixColors.SurfaceElevated)
+                                                .border(
+                                                    width = if (selected) 1.25.dp else 0.75.dp,
+                                                    color = if (selected) BdixColors.Crimson else BdixColors.SurfaceBorder,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .clickable { onSubtitleTextColorChange(opt) }
+                                                .padding(vertical = 7.dp, horizontal = 4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(opt.argbColor))
+                                                    .border(1.dp, Color.Gray, CircleShape)
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = opt.label,
+                                                color = if (selected) Color.White else BdixColors.TextSecondary,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
 
-                        // 3. Text Size (S, M, L, XL, XXL)
+                        // 4. Text Size (S, M, L, XL, XXL)
                         Text("Text Size", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2336,7 +2461,7 @@ private fun SubtitleTrackPickerDialog(
                             }
                         }
 
-                        // 4. Edge Outline (Shadow On / Off)
+                        // 5. Edge Outline (Shadow On / Off)
                         Text("Edge Outline (Shadow)", color = BdixColors.ImdbGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2743,6 +2868,7 @@ private fun formatDuration(ms: Long): String {
 @OptIn(UnstableApi::class)
 internal object PlayerSeekHelper {
     val PLAYBACK_SPEEDS: List<Float> = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+    val AUDIO_BOOST_LEVELS: List<Float> = listOf(1.0f, 2.0f, 3.0f, 4.0f, 5.0f)
     const val SLIDE_UNLOCK_THRESHOLD = 0.80f
 
     fun computeTargetPositionMs(

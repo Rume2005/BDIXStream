@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -434,11 +435,11 @@ private fun MeListMenu(
                         iconTint = BdixColors.Emerald,
                         title = "Downloads",
                         subtitle = if (activeDownloadsCount > 0) {
-                            "$activeDownloadsCount active max-speed download${if (activeDownloadsCount == 1) "" else "s"}"
+                            "$activeDownloadsCount active download${if (activeDownloadsCount == 1) "" else "s"}"
                         } else if (settings.downloadFolderLabel.isNotBlank()) {
                             "Folder: ${settings.downloadFolderLabel}"
                         } else {
-                            "Max-speed direct downloads to chosen folder"
+                            "Download directly to your chosen folder"
                         },
                         badgeCount = downloadsCount,
                         onClick = onOpenDownloads
@@ -806,7 +807,7 @@ private fun MeMediaListCard(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                 )
                 Spacer(Modifier.height(3.dp))
                 Row(
@@ -917,7 +918,7 @@ private fun DownloadsSection(
                     Icon(Icons.Default.FolderOpen, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Download Folder (Uncapped Speed)", color = BdixColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("Download Folder", color = BdixColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(
                             text = downloadFolderLabel.ifBlank { "Not selected yet — tap Choose Folder" },
                             color = BdixColors.TextSecondary,
@@ -960,7 +961,7 @@ private fun DownloadsSection(
                         Text("No Downloads Yet", color = BdixColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Tap Download on any movie, episode, or More (☰) Direct Link file to save directly at full uncapped CircleFTP speed.",
+                            "Tap Download on any movie, episode, or More (☰) Direct Link file to save it directly to your download folder.",
                             color = BdixColors.TextSecondary,
                             fontSize = 12.sp
                         )
@@ -1004,14 +1005,14 @@ private fun DownloadsSection(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                                 )
                                 Text(
                                     text = task.fileName,
                                     color = BdixColors.TextMuted,
                                     fontSize = 11.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                                 )
                             }
                             if (isActive) {
@@ -1401,9 +1402,9 @@ private fun MeSettingsSection(
             }
         }
 
-        // 3b. Download Folder Path (Uncapped CircleFTP Direct Downloads)
+        // 3b. Download Folder Path
         item(key = "download_folder_settings_card") {
-            MeSettingsCard(title = "Downloads (Uncapped Speed)", icon = Icons.Default.Download) {
+            MeSettingsCard(title = "Download Folder", icon = Icons.Default.Download) {
                 Text(
                     text = settings.downloadFolderLabel.ifBlank { "No folder chosen yet — you'll be prompted on first download." },
                     color = BdixColors.TextPrimary,

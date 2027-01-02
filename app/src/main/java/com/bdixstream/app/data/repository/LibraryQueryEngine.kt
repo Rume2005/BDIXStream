@@ -82,38 +82,38 @@ object LibraryQueryEngine {
             .toList()
 
         return when (filter.sortBy) {
-            SortOption.YEAR_DESC -> filtered.sortedWith(
-                compareByDescending<MediaItemEntity> { it.releaseYear ?: -1 }
-                    .thenByDescending { it.addedAt }
-                    .thenBy { it.title.lowercase() }
-            )
+            SortOption.YEAR -> if (filter.sortAscending) {
+                filtered.sortedWith(
+                    compareBy<MediaItemEntity> { it.releaseYear ?: Int.MAX_VALUE }
+                        .thenBy { it.title.lowercase() }
+                )
+            } else {
+                filtered.sortedWith(
+                    compareByDescending<MediaItemEntity> { it.releaseYear ?: -1 }
+                        .thenByDescending { it.addedAt }
+                        .thenBy { it.title.lowercase() }
+                )
+            }
 
-            SortOption.YEAR_ASC -> filtered.sortedWith(
-                compareBy<MediaItemEntity> { it.releaseYear ?: Int.MAX_VALUE }
-                    .thenBy { it.title.lowercase() }
-            )
+            SortOption.TITLE -> if (filter.sortAscending) {
+                filtered.sortedBy { it.title.lowercase() }
+            } else {
+                filtered.sortedByDescending { it.title.lowercase() }
+            }
 
-            SortOption.LANGUAGE_ASC -> filtered.sortedWith(
-                compareBy<MediaItemEntity> { if (it.language == "Unknown") "zzz" else it.language.lowercase() }
-                    .thenByDescending { it.releaseYear ?: 0 }
-                    .thenBy { it.title.lowercase() }
-            )
-
-            SortOption.GENRE_ASC -> filtered.sortedWith(
-                compareBy<MediaItemEntity> { if (it.primaryGenre == "Uncategorized") "zzz" else it.primaryGenre.lowercase() }
-                    .thenByDescending { it.releaseYear ?: 0 }
-                    .thenBy { it.title.lowercase() }
-            )
-
-            SortOption.TITLE_ASC -> filtered.sortedBy { it.title.lowercase() }
-
-            SortOption.TITLE_DESC -> filtered.sortedByDescending { it.title.lowercase() }
-
-            SortOption.RECENTLY_ADDED -> filtered.sortedWith(
-                compareByDescending<MediaItemEntity> { it.addedAt }
-                    .thenByDescending { it.releaseYear ?: 0 }
-                    .thenBy { it.title.lowercase() }
-            )
+            SortOption.RECENTLY_ADDED -> if (filter.sortAscending) {
+                filtered.sortedWith(
+                    compareBy<MediaItemEntity> { it.addedAt }
+                        .thenBy { it.releaseYear ?: Int.MAX_VALUE }
+                        .thenBy { it.title.lowercase() }
+                )
+            } else {
+                filtered.sortedWith(
+                    compareByDescending<MediaItemEntity> { it.addedAt }
+                        .thenByDescending { it.releaseYear ?: 0 }
+                        .thenBy { it.title.lowercase() }
+                )
+            }
         }
     }
 

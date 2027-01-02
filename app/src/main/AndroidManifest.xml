@@ -38,7 +38,6 @@
             android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:screenOrientation="sensorLandscape"
-            android:supportsPictureInPicture="true"
             android:theme="@style/Theme.BDIXStream.Player" />
 
     </application>

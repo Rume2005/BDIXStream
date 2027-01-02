@@ -100,19 +100,22 @@ class LibraryQueryEngineTest {
     }
 
     @Test
-    fun sortsByYearLanguageGenreTitleWithoutImdbRatingSort() {
+    fun sortsByYearAndTitleWithAscendingAndDescendingWithoutImdbGenreOrLanguageSort() {
         assertTrue(SortOption.entries.none { it.name.contains("IMDB", ignoreCase = true) })
+        assertTrue(SortOption.entries.none { it.name.contains("GENRE", ignoreCase = true) })
+        assertTrue(SortOption.entries.none { it.name.contains("LANGUAGE", ignoreCase = true) })
+        assertEquals(listOf(SortOption.YEAR, SortOption.TITLE, SortOption.RECENTLY_ADDED), SortOption.entries)
 
-        val byYearDesc = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.YEAR_DESC))
+        val byYearDesc = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.YEAR, sortAscending = false))
         assertEquals(2024, byYearDesc.first().releaseYear)
 
-        val byYearAsc = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.YEAR_ASC))
+        val byYearAsc = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.YEAR, sortAscending = true))
         assertEquals(2001, byYearAsc.first().releaseYear)
 
-        val byLanguage = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.LANGUAGE_ASC))
-        assertEquals("Bangla", byLanguage.first().language)
+        val byTitleAsc = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.TITLE, sortAscending = true))
+        assertEquals("Breaking Bad", byTitleAsc.first().title)
 
-        val byGenre = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.GENRE_ASC))
-        assertEquals("Action", byGenre.first().primaryGenre)
+        val byTitleDesc = LibraryQueryEngine.applyFilterAndSort(catalog, LibraryFilter(sortBy = SortOption.TITLE, sortAscending = false))
+        assertEquals("Spirited Away", byTitleDesc.first().title)
     }
 }

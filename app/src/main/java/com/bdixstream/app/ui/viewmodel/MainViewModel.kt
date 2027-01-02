@@ -153,13 +153,13 @@ class MainViewModel(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeSections())
 
-    private val _moviesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.MOVIE, sortBy = SortOption.YEAR_DESC))
+    private val _moviesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.MOVIE, sortBy = SortOption.YEAR))
     val moviesFilter: StateFlow<LibraryFilter> = _moviesFilter.asStateFlow()
 
-    private val _seriesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.TV_SERIES, sortBy = SortOption.YEAR_DESC))
+    private val _seriesFilter = MutableStateFlow(LibraryFilter(mediaType = MediaType.TV_SERIES, sortBy = SortOption.YEAR))
     val seriesFilter: StateFlow<LibraryFilter> = _seriesFilter.asStateFlow()
 
-    private val _searchFilter = MutableStateFlow(LibraryFilter(mediaType = null, sortBy = SortOption.YEAR_DESC))
+    private val _searchFilter = MutableStateFlow(LibraryFilter(mediaType = null, sortBy = SortOption.YEAR))
     val searchFilter: StateFlow<LibraryFilter> = _searchFilter.asStateFlow()
 
     val filteredMovies: StateFlow<List<MediaItemEntity>> = combine(stableCatalogFlow, _moviesFilter) { items, f ->
@@ -516,11 +516,11 @@ class MainViewModel(
     }
 
     fun applyQuickLanguageToSearch(language: String) {
-        _searchFilter.value = LibraryFilter(selectedLanguages = setOf(language), sortBy = SortOption.YEAR_DESC)
+        _searchFilter.value = LibraryFilter(selectedLanguages = setOf(language), sortBy = SortOption.YEAR)
     }
 
     fun applyQuickGenreToSearch(genre: String) {
-        _searchFilter.value = LibraryFilter(selectedGenres = setOf(genre), sortBy = SortOption.YEAR_DESC)
+        _searchFilter.value = LibraryFilter(selectedGenres = setOf(genre), sortBy = SortOption.YEAR)
     }
 
     class Factory(

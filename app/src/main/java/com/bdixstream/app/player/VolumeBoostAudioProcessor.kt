@@ -9,9 +9,8 @@ import kotlin.math.abs
 
 /**
  * Real-time PCM 16-bit audio gain booster with C1-smooth soft-knee limiting.
- * - Default gain is 3.0x (300% louder) so quiet movie dialogue & 5.1 downmixes sound loud and clear
- *   on phone speakers and headphones without harsh digital clipping.
- * - Supports live, stutter-free switching up to 5.0x (1x, 2x, 3x, 4x, 5x) during playback.
+ * - Default gain is 1.0x (normal volume), with live stutter-free boosting up to 5.0x
+ *   (1x, 2x, 3x, 4x, 5x) during playback without harsh digital clipping.
  */
 @UnstableApi
 class VolumeBoostAudioProcessor(
@@ -71,7 +70,7 @@ class VolumeBoostAudioProcessor(
 
     companion object {
         const val MIN_GAIN = 1.0f
-        const val DEFAULT_GAIN = 3.0f
+        const val DEFAULT_GAIN = 1.0f
         const val MAX_GAIN = 5.0f
 
         private const val KNEE_THRESHOLD = 0.78f

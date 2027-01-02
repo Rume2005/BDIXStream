@@ -2,6 +2,7 @@ package com.bdixstream.app.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -380,7 +381,7 @@ private fun FeaturedHeroBanner(
                 fontSize = 21.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
             )
 
             Text(
@@ -414,7 +415,7 @@ private fun FeaturedHeroBanner(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Play Now", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Play Now", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
 
                 OutlinedButton(
@@ -424,7 +425,7 @@ private fun FeaturedHeroBanner(
                 ) {
                     Icon(Icons.Default.Info, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Details", color = Color.White, fontSize = 13.sp)
+                    Text("Details", color = Color.White, fontSize = 13.sp, maxLines = 1, softWrap = false)
                 }
             }
         }

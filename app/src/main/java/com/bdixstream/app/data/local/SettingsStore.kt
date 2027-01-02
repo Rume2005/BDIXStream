@@ -11,7 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.bdixstream.app.data.model.AppSettings
 import com.bdixstream.app.data.model.DynamicColorSchemeOption
-import com.bdixstream.app.data.model.SubtitleBackgroundStyle
+import com.bdixstream.app.data.model.SubtitleBackgroundColor
 import com.bdixstream.app.data.model.SubtitleSizePreset
 import com.bdixstream.app.data.model.SubtitleTextColorOption
 import com.bdixstream.app.data.model.ThemeMode
@@ -40,7 +40,8 @@ class SettingsStore(private val context: Context) {
         val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
         val DOWNLOAD_FOLDER_LABEL = stringPreferencesKey("download_folder_label")
         val SUBTITLE_TEXT_COLOR = stringPreferencesKey("subtitle_text_color")
-        val SUBTITLE_BG_STYLE = stringPreferencesKey("subtitle_bg_style")
+        val SUBTITLE_BG_COLOR = stringPreferencesKey("subtitle_bg_color")
+        val SUBTITLE_BG_TRANSPARENCY_PCT = floatPreferencesKey("subtitle_bg_transparency_pct")
         val SUBTITLE_SIZE_PRESET = stringPreferencesKey("subtitle_size_preset")
         val SUBTITLE_EDGE_SHADOW = booleanPreferencesKey("subtitle_edge_shadow")
         val SUBTITLE_BOTTOM_PCT = floatPreferencesKey("subtitle_bottom_pct")
@@ -56,9 +57,9 @@ class SettingsStore(private val context: Context) {
         val subTextColor = prefs[Keys.SUBTITLE_TEXT_COLOR]?.let { raw ->
             runCatching { SubtitleTextColorOption.valueOf(raw) }.getOrNull()
         } ?: SubtitleTextColorOption.WHITE
-        val subBgStyle = prefs[Keys.SUBTITLE_BG_STYLE]?.let { raw ->
-            runCatching { SubtitleBackgroundStyle.valueOf(raw) }.getOrNull()
-        } ?: SubtitleBackgroundStyle.DARK
+        val subBgColor = prefs[Keys.SUBTITLE_BG_COLOR]?.let { raw ->
+            runCatching { SubtitleBackgroundColor.valueOf(raw) }.getOrNull()
+        } ?: SubtitleBackgroundColor.BLACK
         val subSizePreset = prefs[Keys.SUBTITLE_SIZE_PRESET]?.let { raw ->
             runCatching { SubtitleSizePreset.valueOf(raw) }.getOrNull()
         } ?: SubtitleSizePreset.M
@@ -81,7 +82,8 @@ class SettingsStore(private val context: Context) {
             downloadTreeUri = prefs[Keys.DOWNLOAD_TREE_URI] ?: "",
             downloadFolderLabel = prefs[Keys.DOWNLOAD_FOLDER_LABEL] ?: "",
             subtitleTextColor = subTextColor,
-            subtitleBackgroundStyle = subBgStyle,
+            subtitleBackgroundColor = subBgColor,
+            subtitleBackgroundTransparencyPct = (prefs[Keys.SUBTITLE_BG_TRANSPARENCY_PCT] ?: 50f).coerceIn(0f, 100f),
             subtitleSizePreset = subSizePreset,
             subtitleEdgeShadow = prefs[Keys.SUBTITLE_EDGE_SHADOW] ?: true,
             subtitleBottomPct = (prefs[Keys.SUBTITLE_BOTTOM_PCT] ?: 8f).coerceIn(0f, 100f)
@@ -111,7 +113,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.DOWNLOAD_TREE_URI] = updated.downloadTreeUri
             prefs[Keys.DOWNLOAD_FOLDER_LABEL] = updated.downloadFolderLabel
             prefs[Keys.SUBTITLE_TEXT_COLOR] = updated.subtitleTextColor.name
-            prefs[Keys.SUBTITLE_BG_STYLE] = updated.subtitleBackgroundStyle.name
+            prefs[Keys.SUBTITLE_BG_COLOR] = updated.subtitleBackgroundColor.name
+            prefs[Keys.SUBTITLE_BG_TRANSPARENCY_PCT] = updated.subtitleBackgroundTransparencyPct.coerceIn(0f, 100f)
             prefs[Keys.SUBTITLE_SIZE_PRESET] = updated.subtitleSizePreset.name
             prefs[Keys.SUBTITLE_EDGE_SHADOW] = updated.subtitleEdgeShadow
             prefs[Keys.SUBTITLE_BOTTOM_PCT] = updated.subtitleBottomPct.coerceIn(0f, 100f)

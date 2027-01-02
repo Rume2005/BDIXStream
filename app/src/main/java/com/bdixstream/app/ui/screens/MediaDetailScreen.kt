@@ -2,6 +2,7 @@ package com.bdixstream.app.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -295,8 +296,8 @@ fun MediaDetailScreen(
                             color = BdixColors.TextPrimary,
                             fontSize = 21.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                         )
 
                         Spacer(Modifier.height(6.dp))
@@ -361,7 +362,7 @@ fun MediaDetailScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Play + Watch Later action row (clean, no CircleFTP/multi-audio banner)
+                // Play/Resume/Play Now + Download action row (full button labels; Watch Later is upper-right only)
                 val targetEpisode = seasonEpisodes.firstOrNull() ?: episodes.firstOrNull()
                 val primaryCta = when {
                     isEpisodic && targetEpisode != null -> "Play ${targetEpisode.episodeCode}"
@@ -371,7 +372,7 @@ fun MediaDetailScreen(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Button(
@@ -385,13 +386,21 @@ fun MediaDetailScreen(
                         enabled = !isLoadingDetail || media.mediaType == MediaType.MOVIE,
                         colors = ButtonDefaults.buttonColors(containerColor = BdixColors.Crimson),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .weight(1.3f)
+                            .weight(1f)
                             .height(48.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text(primaryCta, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                        Text(
+                            text = primaryCta,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
 
                     OutlinedButton(
@@ -404,8 +413,9 @@ fun MediaDetailScreen(
                         },
                         enabled = !isLoadingDetail || media.mediaType == MediaType.MOVIE,
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         modifier = Modifier
-                            .weight(1.0f)
+                            .weight(1f)
                             .height(48.dp)
                     ) {
                         Icon(
@@ -419,28 +429,10 @@ fun MediaDetailScreen(
                             text = "Download",
                             color = BdixColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            maxLines = 1
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
-                    }
-
-                    Surface(
-                        color = BdixColors.SurfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(12.dp))
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onToggleWatchLater(media) }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (media.isWatchLater) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                contentDescription = if (media.isWatchLater) "Saved to Watch Later" else "Watch Later",
-                                tint = if (media.isWatchLater) BdixColors.ImdbGold else BdixColors.TextPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
                     }
                 }
 
@@ -556,7 +548,7 @@ private fun EpisodeRowItem(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                     )
                     Text(
                         text = episode.fileName,

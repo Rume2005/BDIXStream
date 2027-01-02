@@ -226,10 +226,16 @@ class PlayerAndThemeTest {
 
     @OptIn(UnstableApi::class)
     @Test
-    fun audioBoostSupportsUpTo5xWithoutClippingAndCyclesCleanly() {
+    fun audioBoostStartsAt1xAndSupportsUpTo5xWithoutClipping() {
+        assertEquals(1.0f, VolumeBoostAudioProcessor.DEFAULT_GAIN, 0.0001f)
         assertEquals(5.0f, VolumeBoostAudioProcessor.MAX_GAIN, 0.0001f)
-        val processor = VolumeBoostAudioProcessor(initialGain = 5.0f)
-        assertEquals(5.0f, processor.getGain(), 0.0001f)
+        assertEquals(listOf(1.0f, 2.0f, 3.0f, 4.0f, 5.0f), PlayerSeekHelper.AUDIO_BOOST_LEVELS)
+
+        val defaultProcessor = VolumeBoostAudioProcessor()
+        assertEquals(1.0f, defaultProcessor.getGain(), 0.0001f)
+
+        val boostedProcessor = VolumeBoostAudioProcessor(initialGain = 5.0f)
+        assertEquals(5.0f, boostedProcessor.getGain(), 0.0001f)
 
         // Quiet 0.12 dialogue gets exact 5.0x linear gain -> 0.60
         assertEquals(0.60f, VolumeBoostAudioProcessor.applyGainWithSoftLimiter(0.12f, 5.0f), 0.001f)
@@ -237,24 +243,29 @@ class PlayerAndThemeTest {
         val peak5x = VolumeBoostAudioProcessor.applyGainWithSoftLimiter(1.0f, 5.0f)
         assertTrue("5x peak should be loud (> 0.95f), was $peak5x", peak5x > 0.95f)
         assertTrue("5x peak must never clip past 1.0f, was $peak5x", peak5x < 1.0f)
-
-        // Cycle: 1x -> 2x -> 3x -> 4x -> 5x -> 1x
-        assertEquals(2.0f, PlayerSeekHelper.nextAudioBoostGain(1.0f), 0.001f)
-        assertEquals(3.0f, PlayerSeekHelper.nextAudioBoostGain(2.0f), 0.001f)
-        assertEquals(4.0f, PlayerSeekHelper.nextAudioBoostGain(3.0f), 0.001f)
-        assertEquals(5.0f, PlayerSeekHelper.nextAudioBoostGain(4.0f), 0.001f)
-        assertEquals(1.0f, PlayerSeekHelper.nextAudioBoostGain(5.0f), 0.001f)
     }
 
     @Test
     fun subtitleStylingOptionsAndSeekabilityDetectionMatchRequirements() {
-        // 4 exact background styles: Solid Black (100%), Dark (50%), Light (25%), None (0%)
-        val bgStyles = com.bdixstream.app.data.model.SubtitleBackgroundStyle.entries
-        assertEquals(listOf("Solid Black", "Dark", "Light", "None"), bgStyles.map { it.label })
-        assertEquals(0xFF000000.toInt(), bgStyles[0].argbColor)
-        assertEquals(0x80000000.toInt(), bgStyles[1].argbColor)
-        assertEquals(0x40000000.toInt(), bgStyles[2].argbColor)
-        assertEquals(0x00000000, bgStyles[3].argbColor)
+        // 2 background colors (Black & White) with auto-paired text colors + 0-100% transparency
+        val bgColors = com.bdixstream.app.data.model.SubtitleBackgroundColor.entries
+        assertEquals(listOf("Black", "White"), bgColors.map { it.label })
+        assertEquals(
+            com.bdixstream.app.data.model.SubtitleTextColorOption.WHITE,
+            com.bdixstream.app.data.model.SubtitleBackgroundColor.BLACK.pairedTextColor()
+        )
+        assertEquals(
+            com.bdixstream.app.data.model.SubtitleTextColorOption.BLACK,
+            com.bdixstream.app.data.model.SubtitleBackgroundColor.WHITE.pairedTextColor()
+        )
+
+        // 0% transparency = solid opaque, 50% = half transparent, 100% = fully clear
+        assertEquals(0xFF000000.toInt(), com.bdixstream.app.data.model.SubtitleBackgroundColor.BLACK.toArgb(0f))
+        assertEquals(0x80000000.toInt(), com.bdixstream.app.data.model.SubtitleBackgroundColor.BLACK.toArgb(50f))
+        assertEquals(0x00000000, com.bdixstream.app.data.model.SubtitleBackgroundColor.BLACK.toArgb(100f))
+        assertEquals(0xFFFFFFFF.toInt(), com.bdixstream.app.data.model.SubtitleBackgroundColor.WHITE.toArgb(0f))
+        assertEquals(0x80FFFFFF.toInt(), com.bdixstream.app.data.model.SubtitleBackgroundColor.WHITE.toArgb(50f))
+        assertEquals(0x00FFFFFF, com.bdixstream.app.data.model.SubtitleBackgroundColor.WHITE.toArgb(100f))
 
         // 5 exact text size presets: S, M, L, XL, XXL (strictly increasing)
         val sizes = com.bdixstream.app.data.model.SubtitleSizePreset.entries
@@ -263,14 +274,11 @@ class PlayerAndThemeTest {
             assertTrue("Size ${sizes[i].label} must be larger than ${sizes[i - 1].label}", sizes[i].scale > sizes[i - 1].scale)
         }
 
-        // 5 text colour options
-        val colors = com.bdixstream.app.data.model.SubtitleTextColorOption.entries
-        assertEquals(5, colors.size)
-
         // Default AppSettings subtitle style values
         val defaults = AppSettings()
         assertEquals(com.bdixstream.app.data.model.SubtitleTextColorOption.WHITE, defaults.subtitleTextColor)
-        assertEquals(com.bdixstream.app.data.model.SubtitleBackgroundStyle.DARK, defaults.subtitleBackgroundStyle)
+        assertEquals(com.bdixstream.app.data.model.SubtitleBackgroundColor.BLACK, defaults.subtitleBackgroundColor)
+        assertEquals(50f, defaults.subtitleBackgroundTransparencyPct, 0.001f)
         assertEquals(com.bdixstream.app.data.model.SubtitleSizePreset.M, defaults.subtitleSizePreset)
         assertTrue(defaults.subtitleEdgeShadow)
 

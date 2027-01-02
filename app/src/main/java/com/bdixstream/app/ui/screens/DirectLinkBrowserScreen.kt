@@ -6,6 +6,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -473,9 +474,10 @@ private fun DirectLinkFolderRow(
                 color = BdixColors.TextPrimary,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                maxLines = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .basicMarquee(iterations = Int.MAX_VALUE)
             )
             Spacer(Modifier.width(8.dp))
             Icon(
@@ -531,8 +533,8 @@ private fun DirectLinkVideoRow(
                     color = BdixColors.TextPrimary,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.5.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                 )
                 Spacer(Modifier.height(3.dp))
                 Row(

@@ -41,12 +41,8 @@ data class ExternalTrack(
 )
 
 enum class SortOption(val label: String, val shortLabel: String) {
-    YEAR_DESC("Release Year (Newest First)", "Year ↓"),
-    YEAR_ASC("Release Year (Oldest First)", "Year ↑"),
-    LANGUAGE_ASC("Language (A → Z)", "Language"),
-    GENRE_ASC("Genre (A → Z)", "Genre"),
-    TITLE_ASC("Title (A → Z)", "Title A–Z"),
-    TITLE_DESC("Title (Z → A)", "Title Z–A"),
+    YEAR("Release Year", "Year"),
+    TITLE("Title", "Title"),
     RECENTLY_ADDED("Recently Synced", "Recent")
 }
 
@@ -61,7 +57,8 @@ data class LibraryFilter(
     val serverId: String? = null,
     val favoritesOnly: Boolean = false,
     val query: String = "",
-    val sortBy: SortOption = SortOption.YEAR_DESC
+    val sortBy: SortOption = SortOption.YEAR,
+    val sortAscending: Boolean = false
 ) {
     val activeFilterCount: Int
         get() = listOf(
@@ -129,15 +126,28 @@ enum class DynamicColorSchemeOption(
 }
 
 @Serializable
-enum class SubtitleBackgroundStyle(
+enum class SubtitleBackgroundColor(
     val label: String,
-    val detail: String,
-    val argbColor: Int
+    val rgbColor: Int
 ) {
-    SOLID_BLACK("Solid Black", "100%", 0xFF000000.toInt()),
-    DARK("Dark", "50%", 0x80000000.toInt()),
-    LIGHT("Light", "25%", 0x40000000.toInt()),
-    NONE("None", "0%", 0x00000000)
+    BLACK("Black", 0x000000),
+    WHITE("White", 0xFFFFFF);
+
+    /**
+     * Converts this background color with [transparencyPct] (`0f` = solid opaque, `100f` = completely clear)
+     * into an Android ARGB color integer.
+     */
+    fun toArgb(transparencyPct: Float): Int {
+        val clamped = transparencyPct.coerceIn(0f, 100f)
+        val alpha = kotlin.math.round((1f - clamped / 100f) * 255f).toInt().coerceIn(0, 255)
+        return (alpha shl 24) or (rgbColor and 0x00FFFFFF)
+    }
+
+    /** Automatically pairs Black background -> White text, White background -> Black text. */
+    fun pairedTextColor(): SubtitleTextColorOption = when (this) {
+        BLACK -> SubtitleTextColorOption.WHITE
+        WHITE -> SubtitleTextColorOption.BLACK
+    }
 }
 
 @Serializable
@@ -158,6 +168,7 @@ enum class SubtitleTextColorOption(
     val argbColor: Int
 ) {
     WHITE("White", 0xFFFFFFFF.toInt()),
+    BLACK("Black", 0xFF000000.toInt()),
     YELLOW("Yellow", 0xFFFFD600.toInt()),
     CYAN("Cyan", 0xFF00E5FF.toInt()),
     GREEN("Green", 0xFF4ADE80.toInt()),
@@ -181,12 +192,14 @@ data class AppSettings(
     val amoledPitchBlack: Boolean = false,
     val dynamicThemeEnabled: Boolean = false,
     val dynamicColorOption: DynamicColorSchemeOption = DynamicColorSchemeOption.CRIMSON_CINEMA,
-    /** Persisted SAF tree URI selected by the user for direct uncapped CircleFTP downloads */
+    /** Persisted SAF tree URI selected by the user for direct CircleFTP downloads */
     val downloadTreeUri: String = "",
     val downloadFolderLabel: String = "",
     /** Persisted Subtitle Styling preferences */
     val subtitleTextColor: SubtitleTextColorOption = SubtitleTextColorOption.WHITE,
-    val subtitleBackgroundStyle: SubtitleBackgroundStyle = SubtitleBackgroundStyle.DARK,
+    val subtitleBackgroundColor: SubtitleBackgroundColor = SubtitleBackgroundColor.BLACK,
+    /** 0% = solid opaque background, 100% = fully transparent/clear */
+    val subtitleBackgroundTransparencyPct: Float = 50f,
     val subtitleSizePreset: SubtitleSizePreset = SubtitleSizePreset.M,
     val subtitleEdgeShadow: Boolean = true,
     val subtitleBottomPct: Float = 8f

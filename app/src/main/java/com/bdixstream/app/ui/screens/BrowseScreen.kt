@@ -18,18 +18,18 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Search
@@ -233,7 +233,7 @@ fun CatalogGridScreen(
             }
         }
 
-        // Sort & Filter Action Strip
+        // Sort, Ascending/Descending & Filter Action Strip
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -251,15 +251,16 @@ fun CatalogGridScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, tint = BdixColors.ImdbGold, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = "Sort: ${filter.sortBy.shortLabel}",
                             color = BdixColors.TextPrimary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
@@ -288,6 +289,37 @@ fun CatalogGridScreen(
                 }
             }
 
+            // Dedicated Ascending / Descending toggle button right beside Sort
+            Surface(
+                color = BdixColors.SurfaceElevated,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .border(1.dp, BdixColors.SurfaceBorder, RoundedCornerShape(10.dp))
+                    .clickable {
+                        onUpdateFilter { it.copy(sortAscending = !it.sortAscending) }
+                    }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (filter.sortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                        contentDescription = if (filter.sortAscending) "Ascending" else "Descending",
+                        tint = BdixColors.ImdbGold,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (filter.sortAscending) "Asc" else "Desc",
+                        color = BdixColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
             Surface(
                 color = if (filter.activeFilterCount > 0) BdixColors.Crimson.copy(alpha = 0.2f) else BdixColors.SurfaceElevated,
                 shape = RoundedCornerShape(10.dp),
@@ -301,7 +333,7 @@ fun CatalogGridScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.FilterList,
@@ -309,12 +341,13 @@ fun CatalogGridScreen(
                         tint = if (filter.activeFilterCount > 0) BdixColors.CrimsonSoft else BdixColors.TextPrimary,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         text = if (filter.activeFilterCount > 0) "Filters (${filter.activeFilterCount})" else "Filters",
                         color = BdixColors.TextPrimary,
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }
@@ -322,57 +355,11 @@ fun CatalogGridScreen(
             Spacer(Modifier.weight(1f))
 
             Text(
-                text = "${uniqueItems.size} titles",
+                text = "${uniqueItems.size}",
                 color = BdixColors.TextSecondary,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                maxLines = 1
             )
-        }
-
-        // Quick Language & Active Filters Strip
-        if (availableLanguages.isNotEmpty() || filter.activeFilterCount > 0) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (filter.activeFilterCount > 0) {
-                    item(key = "clear_all") {
-                        FilterChip(
-                            selected = true,
-                            onClick = {
-                                onUpdateFilter { cur ->
-                                    LibraryFilter(mediaType = fixedMediaType ?: cur.mediaType, sortBy = cur.sortBy, query = cur.query)
-                                }
-                            },
-                            label = { Text("Reset", fontSize = 11.sp) },
-                            trailingIcon = { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BdixColors.Crimson,
-                                selectedLabelColor = Color.White,
-                                selectedTrailingIconColor = Color.White
-                            )
-                        )
-                    }
-                }
-                items(availableLanguages, key = { "ql_$it" }) { lang ->
-                    val selected = lang in filter.selectedLanguages
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            onUpdateFilter { cur ->
-                                val next = if (lang in cur.selectedLanguages) cur.selectedLanguages - lang else cur.selectedLanguages + lang
-                                cur.copy(selectedLanguages = next)
-                            }
-                        },
-                        label = { Text(lang, fontSize = 11.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = BdixColors.Surface,
-                            labelColor = BdixColors.TextSecondary,
-                            selectedContainerColor = BdixColors.Crimson,
-                            selectedLabelColor = Color.White
-                        )
-                    )
-                }
-            }
         }
 
         // Optimized Adaptive Poster Grid
@@ -424,7 +411,13 @@ fun CatalogGridScreen(
                     if (filter.activeFilterCount > 0 || filter.query.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
                         TextButton(onClick = {
-                            onUpdateFilter { LibraryFilter(mediaType = fixedMediaType, sortBy = it.sortBy) }
+                            onUpdateFilter {
+                                LibraryFilter(
+                                    mediaType = fixedMediaType,
+                                    sortBy = it.sortBy,
+                                    sortAscending = it.sortAscending
+                                )
+                            }
                         }) {
                             Text("Reset Filters", color = BdixColors.CrimsonSoft)
                         }
@@ -505,7 +498,14 @@ fun CatalogGridScreen(
                 availableYears = availableYears,
                 onUpdateFilter = onUpdateFilter,
                 onReset = {
-                    onUpdateFilter { LibraryFilter(mediaType = fixedMediaType, sortBy = it.sortBy, query = it.query) }
+                    onUpdateFilter {
+                        LibraryFilter(
+                            mediaType = fixedMediaType,
+                            sortBy = it.sortBy,
+                            sortAscending = it.sortAscending,
+                            query = it.query
+                        )
+                    }
                 },
                 onDone = { showFilterSheet = false }
             )
